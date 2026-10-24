@@ -7,7 +7,7 @@ import { demoProfile } from "@/lib/mock/dashboard";
 import { projectInfo } from "@/lib/mock/projectInfo";
 import { MenuIcon } from "@/components/layout/NavIcons";
 
-export default function AppHeader({ onMenuClick }) {
+export default function AppHeader({ isMenuOpen, onMenuClick }) {
   const pathname = usePathname();
   const currentItem = getNavItemByPath(pathname);
 
@@ -19,7 +19,9 @@ export default function AppHeader({ onMenuClick }) {
             type="button"
             onClick={onMenuClick}
             className="rounded-lg p-2 text-slate-700 hover:bg-slate-100 md:hidden"
-            aria-label="Open menu"
+            aria-label={isMenuOpen ? "Close menu" : "Open menu"}
+            aria-expanded={isMenuOpen}
+            aria-controls="main-navigation"
           >
             <MenuIcon />
           </button>

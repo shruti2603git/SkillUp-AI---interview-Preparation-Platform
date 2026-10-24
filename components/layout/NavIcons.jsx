@@ -103,6 +103,16 @@ export function CloseIcon({ className }) {
   );
 }
 
+export function MoreIcon({ className }) {
+  return (
+    <svg className={iconClassName(className)} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="6" cy="12" r="1.3" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.3" fill="currentColor" />
+      <circle cx="18" cy="12" r="1.3" fill="currentColor" />
+    </svg>
+  );
+}
+
 export const navIcons = {
   "/dashboard": DashboardIcon,
   "/resumes": ResumesIcon,
