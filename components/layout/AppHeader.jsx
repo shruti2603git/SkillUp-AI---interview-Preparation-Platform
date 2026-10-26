@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { getNavItemByPath } from "@/lib/navigation";
@@ -25,6 +26,13 @@ export default function AppHeader({ isMenuOpen, onMenuClick }) {
           >
             <MenuIcon />
           </button>
+          <Image
+            src="/skillup-logo.jpg"
+            alt="SkillUp AI logo"
+            width={28}
+            height={28}
+            className="h-7 w-7 shrink-0 rounded-md object-contain"
+          />
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold text-slate-900">
               {projectInfo.name}

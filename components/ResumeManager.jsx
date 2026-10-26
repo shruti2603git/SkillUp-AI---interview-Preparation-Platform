@@ -7,6 +7,11 @@ import {
   getFileTypeLabel,
   validateResumeFile,
 } from "@/lib/resumeValidation";
+import {
+  removeExtractedResumeText,
+  removeResumeFile,
+  setResumeFile,
+} from "@/lib/resumeSession";
 import PageHeader from "@/components/ui/PageHeader";
 import PlaceholderNotice from "@/components/ui/PlaceholderNotice";
 
@@ -82,7 +87,12 @@ export default function ResumeManager() {
     });
 
     if (addedResumes.length > 0) {
+      addedResumes.forEach((resume) => setResumeFile(resume.id, resume.file));
       setResumes((currentResumes) => [...currentResumes, ...addedResumes]);
+      setMessage({
+        type: "success",
+        text: `${addedResumes.length} resume${addedResumes.length === 1 ? "" : "s"} added for this session.`,
+      });
     }
 
     if (errors.length > 0) {
@@ -90,10 +100,10 @@ export default function ResumeManager() {
         type: "error",
         text: errors.join(" "),
       });
-    } else if (addedResumes.length > 0) {
+    } else if (addedResumes.length === 0) {
       setMessage({
-        type: "success",
-        text: `${addedResumes.length} resume${addedResumes.length === 1 ? "" : "s"} added for this session.`,
+        type: "error",
+        text: "No valid resumes were selected.",
       });
     }
 
@@ -101,6 +111,8 @@ export default function ResumeManager() {
   }
 
   function removeResume(resumeId) {
+    removeResumeFile(resumeId);
+    removeExtractedResumeText(resumeId);
     setResumes((currentResumes) =>
       currentResumes.filter((resume) => resume.id !== resumeId),
     );
@@ -204,11 +216,26 @@ export default function ResumeManager() {
                     <Link
                       href={{
                         pathname: "/resume-analyzer",
-                        query: { resumeId: resume.id, fileName: resume.name },
+                        query: {
+                          resumeId: resume.id,
+                          fileName: resume.name,
+                        },
                       }}
                       className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
                     >
                       Analyze Resume
+                    </Link>
+                    <Link
+                      href={{
+                        pathname: "/interview-practice",
+                        query: {
+                          resumeId: resume.id,
+                          fileName: resume.name,
+                        },
+                      }}
+                      className="rounded-lg border border-indigo-600 bg-white px-3 py-2 text-sm font-semibold text-indigo-600 transition hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+                    >
+                      Take Interview
                     </Link>
                     {pendingRemovalId === resume.id ? (
                       <div

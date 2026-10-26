@@ -1,33 +1,173 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
-import { useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import {
   getFileExtension,
   getFileTypeLabel,
   validateResumeFile,
 } from "@/lib/resumeValidation";
+import { extractResumeText } from "@/lib/resumeExtraction";
+import {
+  createResumeId,
+  getActiveResumeRef,
+  getExtractedResumeText,
+  getResumeFile,
+  getSharedJobContext,
+  setActiveResumeRef,
+  setExtractedResumeText,
+  setResumeFile,
+  setSharedJobContext,
+} from "@/lib/resumeSession";
+import { extractSkills } from "@/lib/resumeSkills";
+import ResumeFeedbackView from "@/components/ResumeFeedbackView";
 
 function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export default function ResumeAnalyzer() {
+  const router = useRouter();
   const fileInputRef = useRef(null);
   const searchParams = useSearchParams();
+  const requestedResumeId = searchParams.get("resumeId");
   const requestedFileName = searchParams.get("fileName");
+  const urlJobTitle = searchParams.get("jobTitle") || "";
+  const urlCompanyName = searchParams.get("companyName") || "";
+
   const [selectedFile, setSelectedFile] = useState(null);
-  const [jobTitle, setJobTitle] = useState("");
-  const [companyName, setCompanyName] = useState("");
-  const [jobDescription, setJobDescription] = useState("");
+  const [selectedText, setSelectedText] = useState("");
+  const [skills, setSkills] = useState([]);
+  const [selectedName, setSelectedName] = useState(requestedFileName ?? "");
+  const [selectedType, setSelectedType] = useState(() =>
+    requestedFileName
+      ? getFileTypeLabel(getFileExtension(requestedFileName))
+      : "",
+  );
+  const [jobTitle, setJobTitle] = useState(() => {
+    if (urlJobTitle) return urlJobTitle;
+    const shared = getSharedJobContext(requestedResumeId);
+    return shared?.jobTitle || "";
+  });
+  const [companyName, setCompanyName] = useState(() => {
+    if (urlCompanyName) return urlCompanyName;
+    const shared = getSharedJobContext(requestedResumeId);
+    return shared?.companyName || "";
+  });
+  const [jobDescription, setJobDescription] = useState(() => {
+    const shared = getSharedJobContext(requestedResumeId);
+    return shared?.jobDescription || "";
+  });
   const [error, setError] = useState("");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [isResolvingSavedResume, setIsResolvingSavedResume] = useState(
+    Boolean(requestedResumeId),
+  );
   const [hasSubmitted, setHasSubmitted] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+  const [isMockFeedback, setIsMockFeedback] = useState(false);
 
-  function handleFileChange(event) {
+  useEffect(() => {
+    let isCurrentSelection = true;
+
+    async function loadSelectedResume() {
+      let resumeId = requestedResumeId;
+      let fileName = requestedFileName;
+
+      if (!resumeId) {
+        const activeRef = getActiveResumeRef();
+        if (activeRef?.resumeId) {
+          resumeId = activeRef.resumeId;
+          fileName = activeRef.fileName;
+        }
+      }
+
+      // Hydrate job details from shared session if not entered yet
+      const sharedContext = getSharedJobContext(resumeId);
+      if (sharedContext) {
+        if (urlJobTitle || sharedContext.jobTitle) {
+          setJobTitle((prev) => prev || urlJobTitle || sharedContext.jobTitle);
+        }
+        if (urlCompanyName || sharedContext.companyName) {
+          setCompanyName((prev) => prev || urlCompanyName || sharedContext.companyName);
+        }
+        if (sharedContext.jobDescription) {
+          setJobDescription((prev) => prev || sharedContext.jobDescription);
+        }
+      }
+
+      if (!resumeId) {
+        setIsResolvingSavedResume(false);
+        return;
+      }
+
+      setIsResolvingSavedResume(true);
+      const file = getResumeFile(resumeId);
+      const cachedText = getExtractedResumeText(resumeId);
+
+      if (file) {
+        if (!isCurrentSelection) return;
+        setSelectedFile(file);
+        setSelectedName(file.name);
+        setSelectedType(getFileTypeLabel(getFileExtension(file.name)));
+
+        if (cachedText) {
+          setSelectedText(cachedText);
+          setSkills(extractSkills(cachedText));
+          setIsResolvingSavedResume(false);
+        } else {
+          setIsExtracting(true);
+          try {
+            const text = await extractResumeText(file);
+            if (isCurrentSelection) {
+              setSelectedText(text);
+              setSkills(extractSkills(text));
+              setExtractedResumeText(resumeId, text);
+            }
+          } catch (extractionError) {
+            if (isCurrentSelection) {
+              setError(
+                extractionError instanceof Error
+                  ? extractionError.message
+                  : "The document could not be read.",
+              );
+            }
+          } finally {
+            if (isCurrentSelection) {
+              setIsExtracting(false);
+              setIsResolvingSavedResume(false);
+            }
+          }
+        }
+      } else if (cachedText) {
+        if (!isCurrentSelection) return;
+        setSelectedName(fileName || "Selected Resume");
+        setSelectedType(
+          fileName ? getFileTypeLabel(getFileExtension(fileName)) : "PDF/DOCX",
+        );
+        setSelectedText(cachedText);
+        setSkills(extractSkills(cachedText));
+        setIsResolvingSavedResume(false);
+      } else {
+        if (!isCurrentSelection) return;
+        setIsResolvingSavedResume(false);
+      }
+    }
+
+    loadSelectedResume();
+
+    return () => {
+      isCurrentSelection = false;
+    };
+  }, [requestedResumeId, requestedFileName, urlJobTitle, urlCompanyName]);
+
+  async function handleFileChange(event) {
     const file = event.target.files?.[0];
     setError("");
     setHasSubmitted(false);
+    setFeedback(null);
 
     if (!file) {
       return;
@@ -37,9 +177,46 @@ export default function ResumeAnalyzer() {
 
     if (validationError) {
       setSelectedFile(null);
+      setSelectedText("");
+      setSkills([]);
+      setSelectedName("");
+      setSelectedType("");
       setError(validationError);
     } else {
-      setSelectedFile(file);
+      setIsExtracting(true);
+      try {
+        const extractedText = await extractResumeText(file);
+        const resumeId = createResumeId(file);
+
+        setSelectedFile(file);
+        setSelectedText(extractedText);
+        setSkills(extractSkills(extractedText));
+        setSelectedName(file.name);
+        setSelectedType(getFileTypeLabel(getFileExtension(file.name)));
+
+        setResumeFile(resumeId, file);
+        setExtractedResumeText(resumeId, extractedText);
+        setActiveResumeRef({ resumeId, fileName: file.name });
+        setSharedJobContext({
+          resumeId,
+          jobTitle,
+          companyName,
+          jobDescription,
+        });
+      } catch (extractionError) {
+        setSelectedFile(null);
+        setSelectedText("");
+        setSkills([]);
+        setSelectedName("");
+        setSelectedType("");
+        setError(
+          extractionError instanceof Error
+            ? extractionError.message
+            : "The document could not be read.",
+        );
+      } finally {
+        setIsExtracting(false);
+      }
     }
 
     event.target.value = "";
@@ -47,18 +224,65 @@ export default function ResumeAnalyzer() {
 
   function resetAnalyzer() {
     setSelectedFile(null);
+    setSelectedText("");
+    setSkills([]);
+    setSelectedName("");
+    setSelectedType("");
     setJobTitle("");
     setCompanyName("");
     setJobDescription("");
     setError("");
     setHasSubmitted(false);
+    setFeedback(null);
   }
 
-  function handleSubmit(event) {
-    event.preventDefault();
-    setHasSubmitted(false);
+  function handleTakeInterview() {
+    let resumeId = requestedResumeId;
+    let fileName = selectedName || requestedFileName || "";
 
-    if (!selectedFile) {
+    if (selectedFile) {
+      if (!resumeId) {
+        resumeId = createResumeId(selectedFile);
+      }
+      fileName = selectedFile.name;
+      setResumeFile(resumeId, selectedFile);
+    }
+
+    if (resumeId && selectedText) {
+      setExtractedResumeText(resumeId, selectedText);
+    }
+
+    setSharedJobContext({
+      resumeId,
+      jobTitle,
+      companyName,
+      jobDescription,
+    });
+
+    if (resumeId) {
+      setActiveResumeRef({ resumeId, fileName });
+    }
+
+    const params = new URLSearchParams();
+    if (resumeId) params.set("resumeId", resumeId);
+    if (fileName) params.set("fileName", fileName);
+    if (jobTitle) params.set("jobTitle", jobTitle);
+    if (companyName) params.set("companyName", companyName);
+
+    const queryStr = params.toString() ? `?${params.toString()}` : "";
+    router.push(`/interview-practice${queryStr}`);
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (isAnalyzing || isExtracting || isResolvingSavedResume) {
+      return;
+    }
+
+    setHasSubmitted(false);
+    setFeedback(null);
+
+    if (!selectedFile && !selectedText) {
       setError("Choose a PDF or DOCX resume before analyzing.");
       fileInputRef.current?.focus();
       return;
@@ -67,10 +291,69 @@ export default function ResumeAnalyzer() {
     setError("");
     setIsAnalyzing(true);
 
-    window.setTimeout(() => {
-      setIsAnalyzing(false);
+    try {
+      let extractedText = selectedText;
+      let resumeId = requestedResumeId;
+
+      if (!extractedText && selectedFile) {
+        extractedText = await extractResumeText(selectedFile);
+        resumeId = resumeId || createResumeId(selectedFile);
+        setSelectedText(extractedText);
+        setSkills(extractSkills(extractedText));
+        setResumeFile(resumeId, selectedFile);
+        setExtractedResumeText(resumeId, extractedText);
+      }
+
+      if (resumeId) {
+        setActiveResumeRef({
+          resumeId,
+          fileName: selectedName || selectedFile?.name || requestedFileName || "",
+        });
+      }
+
+      setSharedJobContext({
+        resumeId,
+        jobTitle,
+        companyName,
+        jobDescription,
+      });
+
+      if (!extractedText || extractedText.trim().length < 50) {
+        throw new Error(
+          "Not enough resume text to analyze. Scanned or image-only PDFs are not supported.",
+        );
+      }
+
+      const response = await fetch("/api/resume-analysis", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resumeText: extractedText,
+          jobTitle,
+          companyName,
+          jobDescription,
+        }),
+      });
+      const result = await response.json().catch(() => null);
+
+      if (!response.ok || !result?.feedback) {
+        throw new Error(
+          result?.error ?? "Resume analysis failed. Please try again.",
+        );
+      }
+
+      setFeedback(result.feedback);
+      setIsMockFeedback(Boolean(result.mock));
       setHasSubmitted(true);
-    }, 700);
+    } catch (analysisError) {
+      setError(
+        analysisError instanceof Error
+          ? analysisError.message
+          : "Resume analysis failed. Please try again.",
+      );
+    } finally {
+      setIsAnalyzing(false);
+    }
   }
 
   return (
@@ -88,7 +371,11 @@ export default function ResumeAnalyzer() {
           </div>
         </div>
 
-        {requestedFileName && !selectedFile ? (
+        {requestedFileName &&
+        !selectedFile &&
+        !selectedText &&
+        !isResolvingSavedResume &&
+        !isExtracting ? (
           <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-900">
             <span className="font-semibold">{requestedFileName}</span> was
             selected from My Resumes, but the local file is no longer available
@@ -104,21 +391,69 @@ export default function ResumeAnalyzer() {
           className="sr-only"
           aria-label="Choose a PDF or DOCX resume"
         />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
-        >
-          {selectedFile ? "Change resume" : "Choose resume"}
-        </button>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={isExtracting || isResolvingSavedResume}
+            onClick={() => fileInputRef.current?.click()}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+          >
+            {isExtracting || isResolvingSavedResume
+              ? "Extracting text..."
+              : selectedFile || selectedText
+                ? "Change resume"
+                : "Choose resume"}
+          </button>
+          <Link
+            href="/resumes"
+            className="inline-flex rounded-lg px-4 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-200 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+          >
+            Choose Another Resume from My Resumes
+          </Link>
+        </div>
 
-        {selectedFile ? (
+        {selectedName ? (
           <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm leading-6 text-emerald-800">
-            <p className="font-semibold wrap-break-word">{selectedFile.name}</p>
-            <p>
-              {getFileTypeLabel(getFileExtension(selectedFile.name))} ·{" "}
-              {formatFileSize(selectedFile.size)}
+            <p className="font-semibold wrap-break-word">{selectedName}</p>
+            <p className="text-xs text-emerald-700">
+              {selectedType}
+              {selectedFile ? ` · ${formatFileSize(selectedFile.size)}` : ""}
+              {selectedText
+                ? " · Text extracted and ready"
+                : ""}
             </p>
+          </div>
+        ) : null}
+
+        {selectedText ? (
+          <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <summary className="cursor-pointer text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+              View extracted text
+            </summary>
+            <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap font-sans text-xs leading-5 text-slate-600">
+              {selectedText}
+            </pre>
+          </details>
+        ) : null}
+
+        {skills.length > 0 ? (
+          <div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50 p-3">
+            <h3 className="text-sm font-semibold text-indigo-900">
+              Skills found in resume text
+            </h3>
+            <ul
+              className="mt-2 flex flex-wrap gap-2"
+              aria-label="Extracted skills"
+            >
+              {skills.map((skill) => (
+                <li
+                  key={skill}
+                  className="rounded-full bg-white px-3 py-1 text-xs font-medium text-indigo-800 ring-1 ring-indigo-200"
+                >
+                  {skill}
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
 
@@ -185,12 +520,24 @@ export default function ResumeAnalyzer() {
         <div className="mt-5 flex flex-wrap gap-3">
           <button
             type="submit"
-            disabled={isAnalyzing}
+            disabled={isAnalyzing || isExtracting || isResolvingSavedResume}
             className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
           >
-            {isAnalyzing ? "Preparing analysis..." : "Analyze Resume"}
+            {isAnalyzing
+              ? "Analyzing..."
+              : isExtracting || isResolvingSavedResume
+                ? "Extracting text..."
+                : "Analyze Resume"}
           </button>
-          {selectedFile ? (
+          <button
+            type="button"
+            onClick={handleTakeInterview}
+            disabled={isExtracting || isResolvingSavedResume}
+            className="rounded-lg border border-indigo-600 bg-white px-4 py-2.5 text-sm font-semibold text-indigo-600 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+          >
+            Take Interview
+          </button>
+          {selectedText ? (
             <button
               type="button"
               onClick={resetAnalyzer}
@@ -202,24 +549,15 @@ export default function ResumeAnalyzer() {
         </div>
       </form>
 
-      {hasSubmitted ? (
-        <section
-          aria-live="polite"
-          className="rounded-xl border border-indigo-100 bg-indigo-50 p-5 text-sm leading-6 text-indigo-900"
-        >
-          <h2 className="font-semibold">Analysis results</h2>
-          <p className="mt-1">
-            Resume analysis is not enabled yet. This area will later show a
-            resume summary, identified skills, strengths, improvement
-            suggestions, and job-description match insights when provided.
-          </p>
-        </section>
+      {hasSubmitted && feedback ? (
+        <ResumeFeedbackView feedback={feedback} isMock={isMockFeedback} />
       ) : (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900">Analysis results</h2>
           <p className="mt-1 text-sm leading-6 text-slate-600">
-            Submit a selected resume to prepare this results area. No scores,
-            extracted skills, or recommendations are generated in Phase 4.
+            {isAnalyzing
+              ? "Analyzing your resume..."
+              : "Choose a resume and select Analyze Resume to see your feedback."}
           </p>
         </section>
       )}

@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
@@ -57,20 +58,18 @@ export default function AppSidebar({
               aria-controls="main-navigation-list"
               title={isExpanded ? "Collapse sidebar" : "Expand sidebar"}
             >
+              <Image
+                src="/skillup-logo.jpg"
+                alt="SkillUp AI logo"
+                width={32}
+                height={32}
+                className="h-8 w-8 shrink-0 rounded-lg object-contain"
+              />
               {isExpanded ? (
-                <>
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
-                    S
-                  </span>
-                  <span className="truncate text-left text-base font-semibold tracking-tight text-indigo-700">
-                    {projectInfo.name}
-                  </span>
-                </>
-              ) : (
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
-                  S
+                <span className="truncate text-left text-base font-semibold tracking-tight text-indigo-700">
+                  {projectInfo.name}
                 </span>
-              )}
+              ) : null}
             </button>
 
             <button
@@ -139,18 +138,24 @@ export default function AppSidebar({
             <Link
               href="/"
               onClick={onClose}
-              className={`flex items-center rounded-lg py-2 text-sm font-medium text-slate-500 hover:bg-slate-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
-                isExpanded ? "px-1" : "justify-center"
+              className={`flex items-center rounded-lg py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                isExpanded ? "gap-3 px-2" : "justify-center"
               }`}
               aria-label="Back to landing page"
-              title={isExpanded ? undefined : "Back to landing page"}
+              title="Back to landing page"
             >
-              <CloseIcon />
+              <Image
+                src="/skillup-logo.jpg"
+                alt="SkillUp AI logo"
+                width={32}
+                height={32}
+                className="h-8 w-8 shrink-0 rounded-lg object-contain"
+              />
               <span
                 className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200 ${
                   isExpanded
-                    ? "ml-3 max-w-44 opacity-100"
-                    : "pointer-events-none ml-0 max-w-0 opacity-0"
+                    ? "max-w-44 opacity-100"
+                    : "pointer-events-none max-w-0 opacity-0"
                 }`}
                 aria-hidden={!isExpanded}
               >
