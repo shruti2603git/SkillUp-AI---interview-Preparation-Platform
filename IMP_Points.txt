@@ -1,1 +1,7 @@
 # to run the project - npm run dev
+
+#sample job description
+- Proficiency in any programming language
+- Understanding of core Engineering fundamentals
+- Good Debugging skills 
+- Familiarity with AI tools

@@ -15,6 +15,14 @@ export const metadata = {
   title: "SkillUp AI",
   description:
     "AI Mock Interview and Dynamic Aptitude Test Platform for academic interview practice.",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/icon.png", type: "image/png" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: "/icon.png",
+  },
 };
 
 export default function RootLayout({ children }) {

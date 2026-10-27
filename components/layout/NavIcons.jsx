@@ -113,6 +113,20 @@ export function MoreIcon({ className }) {
   );
 }
 
+export function BackIcon({ className }) {
+  return (
+    <svg className={iconClassName(className)} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M19 12H5m7-7-7 7 7 7"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export const navIcons = {
   "/dashboard": DashboardIcon,
   "/resumes": ResumesIcon,

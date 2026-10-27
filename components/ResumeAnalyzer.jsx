@@ -22,6 +22,7 @@ import {
 } from "@/lib/resumeSession";
 import { extractSkills } from "@/lib/resumeSkills";
 import ResumeFeedbackView from "@/components/ResumeFeedbackView";
+import ResumeAnalysisLoading from "@/components/ResumeAnalysisLoading";
 
 function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -30,6 +31,7 @@ function formatFileSize(bytes) {
 export default function ResumeAnalyzer() {
   const router = useRouter();
   const fileInputRef = useRef(null);
+  const abortControllerRef = useRef(null);
   const searchParams = useSearchParams();
   const requestedResumeId = searchParams.get("resumeId");
   const requestedFileName = searchParams.get("fileName");
@@ -68,6 +70,15 @@ export default function ResumeAnalyzer() {
   const [hasSubmitted, setHasSubmitted] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [isMockFeedback, setIsMockFeedback] = useState(false);
+
+  // Clean up any in-flight request when navigating away or unmounting
+  useEffect(() => {
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let isCurrentSelection = true;
@@ -223,6 +234,10 @@ export default function ResumeAnalyzer() {
   }
 
   function resetAnalyzer() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
     setSelectedFile(null);
     setSelectedText("");
     setSkills([]);
@@ -232,6 +247,7 @@ export default function ResumeAnalyzer() {
     setCompanyName("");
     setJobDescription("");
     setError("");
+    setIsAnalyzing(false);
     setHasSubmitted(false);
     setFeedback(null);
   }
@@ -291,6 +307,12 @@ export default function ResumeAnalyzer() {
     setError("");
     setIsAnalyzing(true);
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const timeoutId = setTimeout(() => {
+      controller.abort(new Error("Request timed out"));
+    }, 75000);
+
     try {
       let extractedText = selectedText;
       let resumeId = requestedResumeId;
@@ -333,7 +355,10 @@ export default function ResumeAnalyzer() {
           companyName,
           jobDescription,
         }),
+        signal: controller.signal,
       });
+
+      clearTimeout(timeoutId);
       const result = await response.json().catch(() => null);
 
       if (!response.ok || !result?.feedback) {
@@ -346,12 +371,23 @@ export default function ResumeAnalyzer() {
       setIsMockFeedback(Boolean(result.mock));
       setHasSubmitted(true);
     } catch (analysisError) {
-      setError(
-        analysisError instanceof Error
-          ? analysisError.message
-          : "Resume analysis failed. Please try again.",
-      );
+      clearTimeout(timeoutId);
+      if (
+        analysisError?.name === "AbortError" ||
+        analysisError?.message === "Request timed out"
+      ) {
+        setError(
+          "Resume analysis request timed out. Please check your network connection and try again.",
+        );
+      } else {
+        setError(
+          analysisError instanceof Error
+            ? analysisError.message
+            : "Resume analysis failed. Please try again.",
+        );
+      }
     } finally {
+      abortControllerRef.current = null;
       setIsAnalyzing(false);
     }
   }
@@ -521,13 +557,38 @@ export default function ResumeAnalyzer() {
           <button
             type="submit"
             disabled={isAnalyzing || isExtracting || isResolvingSavedResume}
-            className="rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
           >
-            {isAnalyzing
-              ? "Analyzing..."
-              : isExtracting || isResolvingSavedResume
-                ? "Extracting text..."
-                : "Analyze Resume"}
+            {isAnalyzing ? (
+              <>
+                <svg
+                  className="h-4 w-4 animate-spin motion-reduce:animate-none text-white"
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <circle
+                    className="opacity-25"
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="4"
+                  />
+                  <path
+                    className="opacity-75"
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
+                  />
+                </svg>
+                <span>Analyzing...</span>
+              </>
+            ) : isExtracting || isResolvingSavedResume ? (
+              "Extracting text..."
+            ) : (
+              "Analyze Resume"
+            )}
           </button>
           <button
             type="button"
@@ -549,15 +610,20 @@ export default function ResumeAnalyzer() {
         </div>
       </form>
 
-      {hasSubmitted && feedback ? (
+      {isAnalyzing ? (
+        <ResumeAnalysisLoading
+          hasJobContext={Boolean(
+            jobTitle?.trim() || jobDescription?.trim() || companyName?.trim(),
+          )}
+          jobTitle={jobTitle?.trim()}
+        />
+      ) : hasSubmitted && feedback ? (
         <ResumeFeedbackView feedback={feedback} isMock={isMockFeedback} />
       ) : (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900">Analysis results</h2>
           <p className="mt-1 text-sm leading-6 text-slate-600">
-            {isAnalyzing
-              ? "Analyzing your resume..."
-              : "Choose a resume and select Analyze Resume to see your feedback."}
+            Choose a resume and select Analyze Resume to see your feedback.
           </p>
         </section>
       )}

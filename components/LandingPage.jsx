@@ -7,18 +7,9 @@ export default function LandingPage() {
     <main className="flex min-h-screen flex-col bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <Image
-              src="/skillup-logo.jpg"
-              alt="SkillUp AI logo"
-              width={32}
-              height={32}
-              className="h-8 w-8 rounded-lg object-contain"
-            />
-            <p className="text-lg font-semibold tracking-tight text-indigo-700">
-              {projectInfo.name}
-            </p>
-          </div>
+          <p className="text-lg font-semibold tracking-tight text-indigo-700">
+            {projectInfo.name}
+          </p>
           <p className="hidden text-sm text-slate-500 sm:block">
             Final Year Academic Project
           </p>
@@ -27,14 +18,16 @@ export default function LandingPage() {
 
       <section className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-6 py-16 text-center">
         <div className="mb-6 flex justify-center">
-          <Image
-            src="/skillup-logo.jpg"
-            alt="SkillUp AI logo"
-            width={80}
-            height={80}
-            className="h-20 w-20 rounded-2xl object-contain shadow-sm ring-1 ring-slate-200"
-            priority
-          />
+          <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#020814] shadow-sm ring-1 ring-slate-200">
+            <Image
+              src="/icon.png"
+              alt="SkillUp AI logo"
+              width={80}
+              height={80}
+              className="h-full w-full object-cover"
+              priority
+            />
+          </div>
         </div>
         <p className="mb-4 rounded-full bg-indigo-50 px-4 py-1 text-xs font-medium uppercase tracking-wide text-indigo-700">
           Mock Interview Platform

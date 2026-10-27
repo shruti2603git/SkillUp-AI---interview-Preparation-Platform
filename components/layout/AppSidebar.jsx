@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 import { navItems } from "@/lib/navigation";
 import { projectInfo } from "@/lib/mock/projectInfo";
-import { CloseIcon, navIcons } from "@/components/layout/NavIcons";
+import { CloseIcon, BackIcon, navIcons } from "@/components/layout/NavIcons";
 
 export default function AppSidebar({
   isOpen,
@@ -58,13 +58,15 @@ export default function AppSidebar({
               aria-controls="main-navigation-list"
               title={isExpanded ? "Collapse sidebar" : "Expand sidebar"}
             >
-              <Image
-                src="/skillup-logo.jpg"
-                alt="SkillUp AI logo"
-                width={32}
-                height={32}
-                className="h-8 w-8 shrink-0 rounded-lg object-contain"
-              />
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#020814] shadow-sm">
+                <Image
+                  src="/icon.png"
+                  alt="SkillUp AI logo"
+                  width={32}
+                  height={32}
+                  className="h-full w-full object-contain"
+                />
+              </div>
               {isExpanded ? (
                 <span className="truncate text-left text-base font-semibold tracking-tight text-indigo-700">
                   {projectInfo.name}
@@ -138,19 +140,15 @@ export default function AppSidebar({
             <Link
               href="/"
               onClick={onClose}
-              className={`flex items-center rounded-lg py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+              className={`group flex items-center rounded-lg py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                 isExpanded ? "gap-3 px-2" : "justify-center"
               }`}
               aria-label="Back to landing page"
               title="Back to landing page"
             >
-              <Image
-                src="/skillup-logo.jpg"
-                alt="SkillUp AI logo"
-                width={32}
-                height={32}
-                className="h-8 w-8 shrink-0 rounded-lg object-contain"
-              />
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center text-slate-500 transition-colors group-hover:text-indigo-600">
+                <BackIcon className="h-5 w-5" />
+              </div>
               <span
                 className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200 ${
                   isExpanded
