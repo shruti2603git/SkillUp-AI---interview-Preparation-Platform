@@ -136,9 +136,7 @@ export default function ResumeAnalysisLoading({ hasJobContext = false, jobTitle 
 
       {/* Informative timing hint */}
       <div className="mt-3.5 flex flex-col gap-1 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
-        <span>
-          This usually takes 10–20 seconds while our AI evaluates ATS compatibility, skills, and impact.
-        </span>
+        <span>This usually takes 10–20 seconds.</span>
         <span className="text-slate-400">Please keep this page open</span>
       </div>
     </section>

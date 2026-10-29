@@ -23,10 +23,37 @@ import {
   setResumeFile,
   setSharedJobContext,
 } from "@/lib/resumeSession";
+import {
+  clearActiveInterviewSessionPointer,
+  createInterviewSessionId,
+  createProbableQuestionsId,
+  getInterviewHistory,
+  getProbableQuestionsById,
+  getSavedInterviews,
+  getSavedQuestionLists,
+  isSavedInterview,
+  isSavedQuestionList,
+  saveInterviewSession,
+  saveProbableQuestionsToHistory,
+} from "@/lib/interviewSession";
 import { extractSkills } from "@/lib/resumeSkills";
 
 function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDateTime(dateInput) {
+  if (!dateInput) return "";
+  try {
+    const d = new Date(dateInput);
+    if (Number.isNaN(d.getTime())) return "";
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(d);
+  } catch {
+    return "";
+  }
 }
 
 const INTERVIEW_TYPES = [
@@ -76,11 +103,18 @@ const DIFFICULTY_LEVELS = [
   { id: "Hard", title: "Hard" },
 ];
 
+const VALID_QUESTION_COUNTS = [5, 10, 15];
+
 const QUESTION_COUNTS = [
   { count: 5, label: "5 Questions", hint: "~15 min" },
-  { count: 8, label: "8 Questions", hint: "~25 min" },
-  { count: 10, label: "10 Questions", hint: "~40 min" },
+  { count: 10, label: "10 Questions", hint: "~30 min" },
+  { count: 15, label: "15 Questions", hint: "~45 min" },
 ];
+
+function normalizeQuestionCount(value) {
+  const num = Number(value);
+  return VALID_QUESTION_COUNTS.includes(num) ? num : 5;
+}
 
 export default function InterviewPracticeView() {
   const router = useRouter();
@@ -91,11 +125,15 @@ export default function InterviewPracticeView() {
   const requestedFileName = searchParams.get("fileName");
   const urlJobTitle = searchParams.get("jobTitle") || "";
   const urlCompanyName = searchParams.get("companyName") || "";
+  const requestedView = searchParams.get("view");
 
-  // Active view: "setup" (default) or "history"
-  const [activeView, setActiveView] = useState("setup");
+  // Active view is strictly derived from URL query parameter (?view=history).
+  // Navigating to /interview-practice (e.g., via "Configure New Interview") always opens "setup",
+  // even when Next.js cacheComponents preserves the mounted client component instance.
+  const activeView = requestedView === "history" ? "history" : "setup";
 
   // 1. Resume state
+  const [selectedResumeId, setSelectedResumeId] = useState(requestedResumeId ?? "");
   const [selectedFile, setSelectedFile] = useState(null);
   const [selectedText, setSelectedText] = useState("");
   const [skills, setSkills] = useState([]);
@@ -104,54 +142,38 @@ export default function InterviewPracticeView() {
     requestedFileName ? getFileTypeLabel(getFileExtension(requestedFileName)) : ""
   );
 
-  // 2. Job context state
-  const [jobTitle, setJobTitle] = useState(() => {
-    if (urlJobTitle) return urlJobTitle;
-    const shared = getSharedJobContext(requestedResumeId);
-    return shared?.jobTitle || "";
-  });
+  // 2. Job context state (initialized deterministically for SSR; hydrated from sessionStorage in useEffect)
+  const [jobTitle, setJobTitle] = useState(urlJobTitle);
+  const [companyName, setCompanyName] = useState(urlCompanyName);
+  const [jobDescription, setJobDescription] = useState("");
 
-  const [companyName, setCompanyName] = useState(() => {
-    if (urlCompanyName) return urlCompanyName;
-    const shared = getSharedJobContext(requestedResumeId);
-    return shared?.companyName || "";
-  });
+  // 3. Interview configuration state (initialized deterministically for SSR; hydrated in useEffect)
+  const [interviewType, setInterviewType] = useState("Mixed interview");
+  const [experienceLevel, setExperienceLevel] = useState("Fresher / Entry Level");
+  const [difficulty, setDifficulty] = useState("Medium");
+  const [questionCount, setQuestionCount] = useState(5);
+  const [historyItems, setHistoryItems] = useState([]);
 
-  const [jobDescription, setJobDescription] = useState(() => {
-    const shared = getSharedJobContext(requestedResumeId);
-    return shared?.jobDescription || "";
-  });
-
-  // 3. Interview configuration state
-  const [interviewType, setInterviewType] = useState(() => {
-    const saved = getInterviewSetupConfig();
-    return saved?.interviewType || "Mixed interview";
-  });
-
-  const [experienceLevel, setExperienceLevel] = useState(() => {
-    const saved = getInterviewSetupConfig();
-    return saved?.experienceLevel || "Fresher / Entry Level";
-  });
-
-  const [difficulty, setDifficulty] = useState(() => {
-    const saved = getInterviewSetupConfig();
-    return saved?.difficulty || "Medium";
-  });
-
-  const [questionCount, setQuestionCount] = useState(() => {
-    const saved = getInterviewSetupConfig();
-    return saved?.questionCount || 5;
-  });
-
-  // 4. UI status & error state
+  // 4. UI status, error & 20 Probable Questions state
   const [error, setError] = useState("");
   const [roleError, setRoleError] = useState("");
   const [isExtracting, setIsExtracting] = useState(false);
   const [isResolvingSavedResume, setIsResolvingSavedResume] = useState(
     Boolean(requestedResumeId)
   );
-  const [isSetupSaved, setIsSetupSaved] = useState(false);
-  const [savedConfig, setSavedConfig] = useState(null);
+  const [isGeneratingProbable, setIsGeneratingProbable] = useState(false);
+  const [isStartingSession, setIsStartingSession] = useState(false);
+  const [probableQuestionsError, setProbableQuestionsError] = useState("");
+  const [activeProbableEntry, setActiveProbableEntry] = useState(null);
+  const [expandedTranscriptId, setExpandedTranscriptId] = useState(null);
+  const isStartingRef = useRef(false);
+  const isGeneratingProbableRef = useRef(false);
+
+  // Partition history items into two mutually exclusive sets:
+  // 1. Saved mock interviews
+  // 2. Saved 20 probable questions lists
+  const savedInterviews = historyItems.filter(isSavedInterview);
+  const savedQuestionLists = historyItems.filter(isSavedQuestionList);
 
   // Load resume and hydrate job context on mount or param change
   useEffect(() => {
@@ -170,6 +192,10 @@ export default function InterviewPracticeView() {
         }
       }
 
+      if (resumeId && isCurrent) {
+        setSelectedResumeId(resumeId);
+      }
+
       // 2. Hydrate job details if not already typed
       const sharedContext = getSharedJobContext(resumeId);
       if (sharedContext) {
@@ -184,13 +210,19 @@ export default function InterviewPracticeView() {
         }
       }
 
-      // 3. Hydrate saved configuration if available
+      // 3. Hydrate saved configuration and interview history if available
       const savedConfig = getInterviewSetupConfig();
       if (savedConfig) {
         if (savedConfig.experienceLevel) setExperienceLevel(savedConfig.experienceLevel);
         if (savedConfig.difficulty) setDifficulty(savedConfig.difficulty);
-        if (savedConfig.questionCount) setQuestionCount(savedConfig.questionCount);
+        if (savedConfig.questionCount) {
+          setQuestionCount(normalizeQuestionCount(savedConfig.questionCount));
+        }
         if (savedConfig.interviewType) setInterviewType(savedConfig.interviewType);
+      }
+
+      if (isCurrent) {
+        setHistoryItems(getInterviewHistory());
       }
 
       if (!resumeId) {
@@ -256,7 +288,181 @@ export default function InterviewPracticeView() {
     return () => {
       isCurrent = false;
     };
-  }, [requestedResumeId, requestedFileName, urlJobTitle, urlCompanyName]);
+  }, [requestedResumeId, requestedFileName, urlJobTitle, urlCompanyName, requestedView]);
+
+  function handleSwitchView(targetView) {
+    setActiveProbableEntry(null);
+    setExpandedTranscriptId(null);
+    setProbableQuestionsError("");
+    const params = new URLSearchParams(searchParams.toString());
+    if (targetView === "history") {
+      params.set("view", "history");
+      setHistoryItems(getInterviewHistory());
+    } else {
+      params.delete("view");
+      clearActiveInterviewSessionPointer();
+    }
+    const queryStr = params.toString() ? `?${params.toString()}` : "";
+    router.push(`/interview-practice${queryStr}`);
+  }
+
+  function handleOpenSavedProbableQuestions(entryOrId) {
+    const entry =
+      typeof entryOrId === "string"
+        ? getProbableQuestionsById(entryOrId)
+        : entryOrId;
+    if (!entry || !Array.isArray(entry.questions) || entry.questions.length === 0) {
+      return;
+    }
+    setProbableQuestionsError("");
+    setActiveProbableEntry(entry);
+  }
+
+  async function handleGenerateProbableQuestions() {
+    if (
+      isGeneratingProbableRef.current ||
+      isGeneratingProbable ||
+      isExtracting ||
+      isResolvingSavedResume
+    ) {
+      return;
+    }
+
+    if (!jobTitle.trim()) {
+      setRoleError("Please enter your target job role to continue.");
+      const inputEl = document.getElementById("target-job-role");
+      if (inputEl) inputEl.focus();
+      return;
+    }
+
+    isGeneratingProbableRef.current = true;
+    setIsGeneratingProbable(true);
+    setRoleError("");
+    setProbableQuestionsError("");
+
+    let resumeId =
+      requestedResumeId || selectedResumeId || getActiveResumeRef()?.resumeId || "";
+    let fileName = selectedName || requestedFileName || "";
+
+    if (selectedFile) {
+      if (!resumeId) {
+        resumeId = createResumeId(selectedFile);
+      }
+      fileName = selectedFile.name;
+      setResumeFile(resumeId, selectedFile);
+    }
+
+    if (resumeId && selectedText) {
+      setExtractedResumeText(resumeId, selectedText);
+    }
+
+    if (resumeId) {
+      setActiveResumeRef({ resumeId, fileName });
+    }
+
+    const cleanJobTitle = jobTitle.trim();
+    const cleanCompanyName = companyName.trim();
+    const cleanJobDescription = jobDescription.trim();
+
+    setSharedJobContext({
+      resumeId,
+      jobTitle: cleanJobTitle,
+      companyName: cleanCompanyName,
+      jobDescription: cleanJobDescription,
+    });
+
+    const resolvedResumeText =
+      selectedText || (resumeId ? getExtractedResumeText(resumeId) : "");
+    const hasResume = Boolean(selectedFile || resolvedResumeText || fileName);
+    const hasJobDescription = Boolean(cleanJobDescription);
+
+    let contextSource = "General questions for target role";
+    if (hasResume && hasJobDescription) {
+      contextSource = "Resume & Job Description";
+    } else if (hasResume) {
+      contextSource = "Resume & Target Role";
+    } else if (hasJobDescription) {
+      contextSource = "Job Description & Target Role";
+    }
+
+    try {
+      const res = await fetch("/api/interview/probable-questions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobTitle: cleanJobTitle,
+          companyName: cleanCompanyName,
+          jobDescription: cleanJobDescription,
+          resumeText: resolvedResumeText || "",
+          experienceLevel,
+          difficulty,
+          interviewType,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (
+        !res.ok ||
+        !Array.isArray(data?.questions) ||
+        data.questions.length !== 20
+      ) {
+        throw new Error(
+          data?.error ||
+            "Could not generate 20 probable interview questions. Please try again."
+        );
+      }
+
+      const entryId = createProbableQuestionsId();
+      const savedEntry = saveProbableQuestionsToHistory({
+        id: entryId,
+        config: {
+          jobTitle: cleanJobTitle,
+          companyName: cleanCompanyName,
+          experienceLevel,
+          difficulty,
+          interviewType,
+          hasResume,
+          fileName: fileName || "",
+          hasJobDescription,
+          contextSource: data.contextSource || contextSource,
+        },
+        questions: data.questions,
+        createdAt: new Date().toISOString(),
+      });
+
+      setHistoryItems(getInterviewHistory());
+      setActiveProbableEntry(
+        savedEntry || {
+          id: entryId,
+          kind: "probable_questions",
+          config: {
+            jobTitle: cleanJobTitle,
+            companyName: cleanCompanyName,
+            experienceLevel,
+            difficulty,
+            interviewType,
+            hasResume,
+            fileName: fileName || "",
+            hasJobDescription,
+            contextSource: data.contextSource || contextSource,
+          },
+          questions: data.questions,
+          questionCount: 20,
+          createdAt: new Date().toISOString(),
+        }
+      );
+    } catch (err) {
+      setProbableQuestionsError(
+        err instanceof Error
+          ? err.message
+          : "Could not generate 20 probable interview questions. Please try again."
+      );
+    } finally {
+      setIsGeneratingProbable(false);
+      isGeneratingProbableRef.current = false;
+    }
+  }
 
   async function handleFileChange(event) {
     const file = event.target.files?.[0];
@@ -279,6 +485,7 @@ export default function InterviewPracticeView() {
       const extractedText = await extractResumeText(file);
       const resumeId = createResumeId(file);
 
+      setSelectedResumeId(resumeId);
       setSelectedFile(file);
       setSelectedText(extractedText);
       setSkills(extractSkills(extractedText));
@@ -348,6 +555,7 @@ export default function InterviewPracticeView() {
 
   function handleStartInterview(event) {
     if (event) event.preventDefault();
+    if (isStartingRef.current || isStartingSession) return;
 
     if (!jobTitle.trim()) {
       setRoleError("Please enter your target job role to continue.");
@@ -356,65 +564,90 @@ export default function InterviewPracticeView() {
       return;
     }
 
+    isStartingRef.current = true;
+    setIsStartingSession(true);
     setRoleError("");
 
-    let resumeId = requestedResumeId;
-    let fileName = selectedName || requestedFileName || "";
+    try {
+      let resumeId =
+        requestedResumeId || selectedResumeId || getActiveResumeRef()?.resumeId || "";
+      let fileName = selectedName || requestedFileName || "";
 
-    if (selectedFile) {
-      if (!resumeId) {
-        resumeId = createResumeId(selectedFile);
+      if (selectedFile) {
+        if (!resumeId) {
+          resumeId = createResumeId(selectedFile);
+        }
+        fileName = selectedFile.name;
+        setResumeFile(resumeId, selectedFile);
       }
-      fileName = selectedFile.name;
-      setResumeFile(resumeId, selectedFile);
+
+      if (resumeId && selectedText) {
+        setExtractedResumeText(resumeId, selectedText);
+      }
+
+      if (resumeId) {
+        setActiveResumeRef({ resumeId, fileName });
+      }
+
+      setSharedJobContext({
+        resumeId,
+        jobTitle: jobTitle.trim(),
+        companyName: companyName.trim(),
+        jobDescription: jobDescription.trim(),
+      });
+
+      const resolvedResumeText =
+        selectedText || (resumeId ? getExtractedResumeText(resumeId) : "");
+      const hasResume = Boolean(selectedFile || resolvedResumeText || fileName);
+      const hasJobDescription = Boolean(jobDescription.trim());
+
+      let contextSource = "General questions for target role";
+      if (hasResume && hasJobDescription) {
+        contextSource = "Resume & Job Description";
+      } else if (hasResume) {
+        contextSource = "Resume & Target Role";
+      } else if (hasJobDescription) {
+        contextSource = "Job Description & Target Role";
+      }
+
+      const config = {
+        jobTitle: jobTitle.trim(),
+        companyName: companyName.trim(),
+        jobDescription: jobDescription.trim(),
+        experienceLevel,
+        difficulty,
+        questionCount,
+        interviewType,
+        naturalFollowUps: true,
+        resumeId: resumeId || "",
+        fileName: fileName || "",
+        hasResume,
+        contextSource,
+        savedAt: new Date().toISOString(),
+      };
+
+      setInterviewSetupConfig(config);
+
+      const sessionId = createInterviewSessionId();
+      saveInterviewSession(sessionId, {
+        id: sessionId,
+        config,
+        transcript: [],
+        currentQuestion: "",
+        currentQuestionNumber: 1,
+        isFollowUp: false,
+        focusArea: "",
+        evaluation: null,
+        status: "ready",
+        startedAt: new Date().toISOString(),
+      });
+
+      router.push(`/interview-practice/session?sessionId=${sessionId}`);
+    } catch (err) {
+      console.error("Failed to initialize session:", err);
+      setIsStartingSession(false);
+      isStartingRef.current = false;
     }
-
-    if (resumeId && selectedText) {
-      setExtractedResumeText(resumeId, selectedText);
-    }
-
-    if (resumeId) {
-      setActiveResumeRef({ resumeId, fileName });
-    }
-
-    setSharedJobContext({
-      resumeId,
-      jobTitle: jobTitle.trim(),
-      companyName: companyName.trim(),
-      jobDescription: jobDescription.trim(),
-    });
-
-    const hasResume = Boolean(selectedFile || selectedText || fileName);
-    const hasJobDescription = Boolean(jobDescription.trim());
-
-    let contextSource = "General questions for target role";
-    if (hasResume && hasJobDescription) {
-      contextSource = "Resume & Job Description";
-    } else if (hasResume) {
-      contextSource = "Resume & Target Role";
-    } else if (hasJobDescription) {
-      contextSource = "Job Description & Target Role";
-    }
-
-    const config = {
-      jobTitle: jobTitle.trim(),
-      companyName: companyName.trim(),
-      jobDescription: jobDescription.trim(),
-      experienceLevel,
-      difficulty,
-      questionCount,
-      interviewType,
-      naturalFollowUps: true,
-      resumeId: resumeId || "",
-      fileName: fileName || "",
-      hasResume,
-      contextSource,
-      savedAt: new Date().toISOString(),
-    };
-
-    setInterviewSetupConfig(config);
-    setSavedConfig(config);
-    setIsSetupSaved(true);
   }
 
   return (
@@ -431,18 +664,28 @@ export default function InterviewPracticeView() {
 
       {/* Page Header with subtle History Icon */}
       <PageHeader
-        title={activeView === "history" ? "Interview History" : "Interview Practice Setup"}
+        title={
+          activeProbableEntry
+            ? "20 Probable Interview Questions"
+            : activeView === "history"
+            ? "Interview History"
+            : "Interview Practice Setup"
+        }
         description={
-          activeView === "history"
-            ? "View your completed interviews, audio recordings, and performance reports."
+          activeProbableEntry
+            ? `Review 20 tailored interview questions for ${activeProbableEntry.config?.jobTitle || "your target role"}.`
+            : activeView === "history"
+            ? "Review your saved mock interviews and generated 20 probable question lists."
             : "Configure your target role and interview format to begin practicing."
         }
         action={
           <button
             type="button"
-            onClick={() => setActiveView((v) => (v === "history" ? "setup" : "history"))}
+            onClick={() =>
+              handleSwitchView(activeView === "history" ? "setup" : "history")
+            }
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
-              activeView === "history"
+              activeView === "history" && !activeProbableEntry
                 ? "border-indigo-600 bg-indigo-50 text-indigo-700 font-semibold"
                 : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 shadow-xs"
             }`}
@@ -462,106 +705,462 @@ export default function InterviewPracticeView() {
               <circle cx="12" cy="12" r="10" />
               <polyline points="12 6 12 12 16 14" />
             </svg>
-            <span>{activeView === "history" ? "Back to Setup" : "History"}</span>
+            <span>
+              {activeView === "history" && !activeProbableEntry
+                ? "Back to Setup"
+                : "History"}
+            </span>
           </button>
         }
       />
 
-      {/* VIEW 1: Interview History (Placeholder view preserved) */}
-      {activeView === "history" ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-slate-900">Past Interviews</h2>
+      {/* VIEW A: 20 Probable Interview Questions Display */}
+      {activeProbableEntry ? (
+        <div className="space-y-5">
+          <div className="rounded-xl border border-indigo-200 bg-gradient-to-b from-indigo-50/50 to-white p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                  20 Probable Interview Questions
+                </div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  {activeProbableEntry.config?.jobTitle || "Software Engineer"}
+                  {activeProbableEntry.config?.companyName
+                    ? ` (${activeProbableEntry.config.companyName})`
+                    : ""}
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Source:{" "}
+                  <strong className="text-slate-800">
+                    {activeProbableEntry.config?.contextSource ||
+                      "General questions for target role"}
+                  </strong>
+                  {activeProbableEntry.config?.fileName
+                    ? ` · Resume: ${activeProbableEntry.config.fileName}`
+                    : ""}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeView === "history" && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveProbableEntry(null)}
+                    className="rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    &larr; Back to History
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveProbableEntry(null);
+                    if (activeView === "history") {
+                      handleSwitchView("setup");
+                    }
+                  }}
+                  className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 shadow-xs"
+                >
+                  Back to Interview Setup
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-xs">
+              <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700">
+                Type:{" "}
+                <strong className="text-slate-900">
+                  {activeProbableEntry.config?.interviewType || "Mixed interview"}
+                </strong>
+              </span>
+              <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700">
+                Level:{" "}
+                <strong className="text-slate-900">
+                  {activeProbableEntry.config?.experienceLevel ||
+                    "Fresher / Entry Level"}
+                </strong>
+              </span>
+              <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700">
+                Difficulty:{" "}
+                <strong className="text-slate-900">
+                  {activeProbableEntry.config?.difficulty || "Medium"}
+                </strong>
+              </span>
+              <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
+                {activeProbableEntry.questions?.length || 20} Questions
+              </span>
+            </div>
+          </div>
+
+          <ol className="space-y-3">
+            {(activeProbableEntry.questions || []).map((item, idx) => (
+              <li
+                key={item.questionNumber || idx + 1}
+                className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs flex items-start gap-3.5"
+              >
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-xs font-bold text-indigo-700 border border-indigo-100">
+                  {item.questionNumber || idx + 1}
+                </span>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                      {item.category || "General"}
+                    </span>
+                  </div>
+                  <p className="text-sm font-medium leading-relaxed text-slate-900">
+                    {item.question}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <button
               type="button"
-              onClick={() => setActiveView("setup")}
-              className="text-xs font-semibold text-indigo-600 hover:underline"
+              onClick={() => {
+                setActiveProbableEntry(null);
+                if (activeView === "history") {
+                  handleSwitchView("setup");
+                }
+              }}
+              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              &larr; Configure new interview
+              &larr; Back to Interview Setup
             </button>
           </div>
-          <p className="text-sm leading-6 text-slate-600">
-            Completed interviews, audio recordings, and performance reports will be listed here once interview sessions are conducted. This history view is a placeholder for now.
-          </p>
+        </div>
+      ) : activeView === "history" ? (
+        /* VIEW 1: Interview History with Two Distinct Sections */
+        <div className="space-y-6">
+          {/* Top Bar with Description and Back to Setup link */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-2">
+            <div>
+              <p className="text-xs text-slate-500">
+                Review your saved mock interviews, evaluation reports, and 20 probable question sets.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSwitchView("setup")}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+            >
+              <span aria-hidden="true">&larr;</span> Configure new interview
+            </button>
+          </div>
+
+          {/* SECTION ONE: Saved Interviews */}
+          <section
+            aria-labelledby="saved-interviews-heading"
+            className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-100">
+                  <svg
+                    className="h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    aria-hidden="true"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"
+                    />
+                  </svg>
+                </div>
+                <div>
+                  <h2 id="saved-interviews-heading" className="text-sm font-bold text-slate-900">
+                    Saved Interviews
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Previously completed or saved mock interview sessions and evaluations.
+                  </p>
+                </div>
+              </div>
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                {savedInterviews.length} {savedInterviews.length === 1 ? "interview" : "interviews"}
+              </span>
+            </div>
+
+            {savedInterviews.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center space-y-2">
+                <p className="text-sm font-semibold text-slate-700">No saved interviews yet.</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  Start a mock interview session to practice your voice answers and generate a comprehensive evaluation report.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchView("setup")}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 shadow-2xs"
+                  >
+                    Start Practice Interview
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {savedInterviews.map((item) => {
+                  const hasEvaluation =
+                    item.evaluation &&
+                    typeof item.evaluation.overallScore === "number";
+                  const score = hasEvaluation ? item.evaluation.overallScore : null;
+                  const recordedDate = formatDateTime(
+                    item.completedAt || item.startedAt || item.updatedAt || item.createdAt
+                  );
+                  const turnCount = Array.isArray(item.transcript)
+                    ? item.transcript.length
+                    : 0;
+                  const isExpanded = expandedTranscriptId === item.id;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 transition hover:border-slate-300 hover:bg-slate-50/90 shadow-2xs space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-[200px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-bold text-sm text-slate-900">
+                              {item.config?.jobTitle || "Software Engineer"}
+                              {item.config?.companyName
+                                ? ` (${item.config.companyName})`
+                                : ""}
+                            </h3>
+                            {hasEvaluation ? (
+                              <span
+                                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold border ${
+                                  score >= 75
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : score >= 60
+                                    ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                    : "bg-amber-50 text-amber-700 border-amber-200"
+                                }`}
+                              >
+                                Score: {score}/100
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 border border-slate-200">
+                                Evaluation: Not generated
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+                            {item.config?.interviewType && (
+                              <span>{item.config.interviewType}</span>
+                            )}
+                            {item.config?.experienceLevel && (
+                              <span>&middot; {item.config.experienceLevel}</span>
+                            )}
+                            {item.config?.difficulty && (
+                              <span>&middot; {item.config.difficulty}</span>
+                            )}
+                            <span>
+                              &middot; {turnCount} turn{turnCount === 1 ? "" : "s"} recorded
+                            </span>
+                          </div>
+
+                          {recordedDate && (
+                            <p className="text-[11px] text-slate-400">
+                              Completed: {recordedDate}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/interview-practice/session?sessionId=${item.id}`}
+                            className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 shadow-2xs"
+                          >
+                            {hasEvaluation ? "View Report" : "View Session"}
+                          </Link>
+
+                          {turnCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTranscriptId((prev) =>
+                                  prev === item.id ? null : item.id
+                                )
+                              }
+                              className="text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline px-1 py-1"
+                              aria-expanded={isExpanded}
+                            >
+                              {isExpanded ? "Hide Preview" : "Quick Preview"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Expandable Quick Transcript Preview */}
+                      {isExpanded && turnCount > 0 && (
+                        <div className="mt-3 border-t border-slate-200 pt-3 space-y-2">
+                          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                            Spoken Transcript ({turnCount} turns)
+                          </p>
+                          <div className="max-h-60 overflow-y-auto space-y-2 pr-1 text-xs">
+                            {item.transcript.map((turn, tIdx) => (
+                              <div
+                                key={turn.id || turn.questionNumber || tIdx}
+                                className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5 shadow-2xs"
+                              >
+                                <div className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-700">
+                                  <span>Q{turn.questionNumber || tIdx + 1}:</span>
+                                  <span className="text-slate-800 font-medium">
+                                    {turn.question}
+                                  </span>
+                                </div>
+                                <div className="text-slate-700 bg-slate-50 rounded p-2 text-xs">
+                                  <strong className="text-slate-900 block text-[11px] mb-0.5">
+                                    Your Answer:
+                                  </strong>
+                                  <p className="whitespace-pre-wrap leading-relaxed">
+                                    {turn.candidateAnswer || turn.answer || (
+                                      <em className="text-slate-400">No answer recorded</em>
+                                    )}
+                                  </p>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* SECTION TWO: Saved Question Lists */}
+          <section
+            aria-labelledby="saved-questions-heading"
+            className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-100">
+                  <svg
+                    className="h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    aria-hidden="true"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
+                    />
+                  </svg>
+                </div>
+                <div>
+                  <h2 id="saved-questions-heading" className="text-sm font-bold text-slate-900">
+                    Saved Question Lists
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Tailored question banks generated with the 20 Probable Interview Questions feature.
+                  </p>
+                </div>
+              </div>
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                {savedQuestionLists.length} {savedQuestionLists.length === 1 ? "list" : "lists"}
+              </span>
+            </div>
+
+            {savedQuestionLists.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center space-y-2">
+                <p className="text-sm font-semibold text-slate-700">No saved question lists yet.</p>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                  Generate 20 tailored interview questions for your target job role and experience level.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchView("setup")}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-600 bg-white px-3.5 py-1.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 shadow-2xs"
+                  >
+                    Generate 20 Questions
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {savedQuestionLists.map((item) => {
+                  const genDate = formatDateTime(
+                    item.createdAt || item.completedAt || item.updatedAt
+                  );
+                  const qCount = Array.isArray(item.questions)
+                    ? item.questions.length
+                    : item.questionCount || 20;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 transition hover:border-slate-300 hover:bg-slate-50/90 shadow-2xs space-y-2"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1 min-w-[200px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-bold text-sm text-slate-900">
+                              {item.config?.jobTitle || "Software Engineer"}
+                              {item.config?.companyName
+                                ? ` (${item.config.companyName})`
+                                : ""}
+                            </h3>
+                            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
+                              {qCount} Probable Questions
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+                            {item.config?.interviewType && (
+                              <span>{item.config.interviewType}</span>
+                            )}
+                            {item.config?.difficulty && (
+                              <span>&middot; {item.config.difficulty} Difficulty</span>
+                            )}
+                            {item.config?.experienceLevel && (
+                              <span>&middot; {item.config.experienceLevel}</span>
+                            )}
+                            {item.config?.contextSource && (
+                              <span>&middot; {item.config.contextSource}</span>
+                            )}
+                          </div>
+
+                          {genDate && (
+                            <p className="text-[11px] text-slate-400">
+                              Generated: {genDate}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSavedProbableQuestions(item.id)}
+                            className="rounded-lg border border-indigo-600 bg-white px-3.5 py-1.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 shadow-2xs"
+                          >
+                            View {qCount} Questions
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
       ) : (
         /* VIEW 2: Interview Setup */
         <div className="space-y-6">
-          {/* Confirmation / In-Progress Banner when setup is saved */}
-          {isSetupSaved && savedConfig ? (
-            <div
-              role="region"
-              aria-label="Interview configuration summary"
-              className="rounded-xl border border-indigo-200 bg-gradient-to-b from-indigo-50/50 to-white p-5 shadow-xs"
-            >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <div className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">
-                    <span>✓ Setup Ready</span>
-                  </div>
-                  <h2 className="mt-1.5 text-lg font-bold text-slate-900">
-                    Interview Configuration Saved
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-600">
-                    Live interview simulation is in active development. Your setup is saved in this session and ready for the next phase.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsSetupSaved(false)}
-                  className="self-start rounded-lg px-3 py-1.5 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-300 transition hover:bg-indigo-50"
-                >
-                  Edit setup
-                </button>
-              </div>
-
-              {/* Summary grid */}
-              <div className="mt-4 grid gap-3 rounded-lg border border-indigo-100 bg-white p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                  <span className="text-slate-500 font-medium">Role</span>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    {savedConfig.jobTitle}
-                    {savedConfig.companyName ? ` (${savedConfig.companyName})` : ""}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-slate-500 font-medium">Interview Type</span>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    {savedConfig.interviewType}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-slate-500 font-medium">Level & Difficulty</span>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    {savedConfig.experienceLevel} · {savedConfig.difficulty}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-slate-500 font-medium">Questions & Source</span>
-                  <p className="mt-0.5 font-semibold text-slate-900">
-                    {savedConfig.questionCount} questions · {savedConfig.contextSource}
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleAnalyzeResume}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
-                >
-                  Analyze Resume with this context
-                </button>
-                <Link
-                  href="/dashboard"
-                  className="rounded-lg px-3.5 py-2 text-xs font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"
-                >
-                  Dashboard
-                </Link>
-              </div>
-            </div>
-          ) : null}
-
           {/* SECTION 1: Target Role & Resume Context (Unified & Compact) */}
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
             <h2 className="text-sm font-semibold text-slate-900">Target Role & Context</h2>
@@ -819,22 +1418,72 @@ export default function InterviewPracticeView() {
             </div>
           </section>
 
-          {/* SECTION 4: Actions (Start Interview Prominently Displayed) */}
+          {/* Probable Questions Error Banner */}
+          {probableQuestionsError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex items-start justify-between gap-2"
+            >
+              <span>{probableQuestionsError}</span>
+              <button
+                type="button"
+                onClick={() => setProbableQuestionsError("")}
+                className="font-bold text-rose-800"
+                aria-label="Dismiss probable questions error"
+              >
+                &times;
+              </button>
+            </div>
+          ) : null}
+
+          {/* SECTION 4: Actions (Start Interview, 20 Probable Interview Questions, Analyze Resume) */}
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="button"
               onClick={handleStartInterview}
-              disabled={isExtracting || isResolvingSavedResume}
-              className="rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+              disabled={
+                isStartingSession ||
+                isExtracting ||
+                isResolvingSavedResume ||
+                isGeneratingProbable
+              }
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
             >
-              Start Interview
+              {isStartingSession ? (
+                <>
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                  <span>Starting Interview...</span>
+                </>
+              ) : (
+                <span>Start Interview</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGenerateProbableQuestions}
+              disabled={
+                isGeneratingProbable || isExtracting || isResolvingSavedResume
+              }
+              className="inline-flex items-center gap-2 rounded-xl border border-indigo-600 bg-indigo-50/70 px-4 py-2.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+            >
+              {isGeneratingProbable ? (
+                <>
+                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
+                  <span>Generating 20 Questions...</span>
+                </>
+              ) : (
+                <span>20 Probable Interview Questions</span>
+              )}
             </button>
 
             <button
               type="button"
               onClick={handleAnalyzeResume}
-              disabled={isExtracting || isResolvingSavedResume}
-              className="rounded-xl border border-indigo-600 bg-white px-4 py-2.5 text-xs font-semibold text-indigo-600 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+              disabled={
+                isExtracting || isResolvingSavedResume || isGeneratingProbable
+              }
+              className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
             >
               Analyze Resume
             </button>

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   MAX_JOB_DESCRIPTION_CHARS,
   MAX_RESUME_CHARS,
@@ -5,15 +6,24 @@ import {
   createMockFeedback,
   feedbackResponseSchema,
   normalizeFeedback,
-} from "@/lib/resumeAnalysis";
+} from "../../../lib/resumeAnalysis.js";
+import {
+  GEMINI_INTERACTIONS_ENDPOINT,
+  executeWithModelFallback,
+  getFeatureModelChain,
+  redactApiKey,
+} from "../../../lib/geminiModels.js";
 
 // Server-only. GEMINI_API_KEY is read from the environment and never sent to
 // the browser. Set RESUME_ANALYSIS_MOCK=true to return fake feedback without
 // calling Gemini (no quota used).
-const DEFAULT_MODEL = "gemini-3.5-flash";
-const FALLBACK_MODEL = "gemini-3.5-flash-lite";
-const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions";
 const REQUEST_TIMEOUT_MS = 60000;
+const SERVER_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_SERVER_CACHE_ENTRIES = 25;
+
+const serverAnalysisCache = new Map();
+const inFlightAnalysisRequests = new Map();
+let lastObservedFetch = globalThis.fetch;
 
 function errorResponse(message, status, code) {
   return Response.json({ error: message, code }, { status });
@@ -23,8 +33,35 @@ function trimText(value, max) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
+/**
+ * Computes a privacy-safe SHA-256 hash key over the normalized inputs and primary model.
+ * Never stores raw resume content in the cache key or value.
+ */
+export function buildServerAnalysisCacheKey({
+  resumeText = "",
+  jobTitle = "",
+  companyName = "",
+  jobDescription = "",
+  primaryModel = "",
+} = {}) {
+  const hash = crypto
+    .createHash("sha256")
+    .update(
+      `${primaryModel}|${jobTitle.trim().toLowerCase()}|${companyName
+        .trim()
+        .toLowerCase()}|${jobDescription.trim()}|${resumeText.trim()}`
+    )
+    .digest("hex");
+  return `ra_${hash}`;
+}
+
+export function clearServerResumeAnalysisCache() {
+  serverAnalysisCache.clear();
+  inFlightAnalysisRequests.clear();
+}
+
 async function requestInteractions(model, prompt, apiKey, timeoutMs) {
-  return await fetch(GEMINI_ENDPOINT, {
+  return await fetch(GEMINI_INTERACTIONS_ENDPOINT, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -60,6 +97,13 @@ function parseModelOutput(data) {
 
 export async function POST(request) {
   const startTime = Date.now();
+
+  // If globalThis.fetch was replaced (e.g. in unit tests), clear server cache so test stubs are always exercised.
+  if (globalThis.fetch !== lastObservedFetch) {
+    clearServerResumeAnalysisCache();
+    lastObservedFetch = globalThis.fetch;
+  }
+
   let body;
   try {
     body = await request.json();
@@ -74,13 +118,15 @@ export async function POST(request) {
   const jobTitle = trimText(body?.jobTitle, 200);
   const companyName = trimText(body?.companyName, 200);
   const jobDescription = trimText(body?.jobDescription, MAX_JOB_DESCRIPTION_CHARS);
+  const bypassCache = body?.bypassCache === true;
 
   const hasApiKey = Boolean(process.env.GEMINI_API_KEY);
   const isMock = process.env.RESUME_ANALYSIS_MOCK === "true";
-  const primaryModel = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const modelChain = getFeatureModelChain("resume_analysis");
+  const primaryModel = modelChain[0];
 
   console.log(
-    `[ResumeAnalysis] Request received. stage="validation" hasApiKey=${hasApiKey} mockMode=${isMock} model="${primaryModel}" resumeChars=${resumeText.length} hasJobTitle=${Boolean(jobTitle)} hasJobDesc=${Boolean(jobDescription)}`
+    `[ResumeAnalysis] Request received. stage="validation" hasApiKey=${hasApiKey} mockMode=${isMock} primaryModel="${primaryModel}" resumeChars=${resumeText.length} hasJobTitle=${Boolean(jobTitle)} hasJobDesc=${Boolean(jobDescription)}`
   );
 
   if (resumeText.length < 50) {
@@ -90,7 +136,7 @@ export async function POST(request) {
     return errorResponse(
       "Not enough resume text to analyze. Scanned or image-only PDFs are not supported.",
       400,
-      "empty_resume",
+      "empty_resume"
     );
   }
 
@@ -112,8 +158,40 @@ export async function POST(request) {
     return errorResponse(
       "Resume analysis is not configured on the server (missing GEMINI_API_KEY).",
       503,
-      "not_configured",
+      "not_configured"
     );
+  }
+
+  const cacheKey = buildServerAnalysisCacheKey({
+    resumeText,
+    jobTitle,
+    companyName,
+    jobDescription,
+    primaryModel,
+  });
+
+  if (!bypassCache) {
+    const cached = serverAnalysisCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < SERVER_CACHE_TTL_MS) {
+      return Response.json({
+        feedback: cached.feedback,
+        model: cached.model,
+        fallbackUsed: cached.fallbackUsed,
+        cached: true,
+      });
+    }
+    if (cached) {
+      serverAnalysisCache.delete(cacheKey);
+    }
+
+    if (inFlightAnalysisRequests.has(cacheKey)) {
+      try {
+        const sharedResult = await inFlightAnalysisRequests.get(cacheKey);
+        return Response.json(sharedResult.payload, { status: sharedResult.status });
+      } catch {
+        // If the in-flight request failed, continue with normal flow
+      }
+    }
   }
 
   const analysisPrompt = buildAnalysisPrompt({
@@ -123,135 +201,157 @@ export async function POST(request) {
     jobDescription,
   });
 
-  let activeModel = primaryModel;
-  let upstream;
-  console.log(
-    `[ResumeAnalysis] stage="upstream_request" model="${activeModel}" elapsedMs=${Date.now() - startTime} Calling Gemini API`
-  );
-
-  try {
-    upstream = await requestInteractions(
-      activeModel,
-      analysisPrompt,
+  const runAnalysis = async () => {
+    const result = await executeWithModelFallback({
+      feature: "resume_analysis",
+      models: modelChain,
       apiKey,
-      REQUEST_TIMEOUT_MS,
-    );
-  } catch (error) {
+      logPrefix: "[ResumeAnalysis]",
+      maxTotalBudgetMs: 50000,
+      requestFn: (model, attemptTimeoutMs) =>
+        requestInteractions(
+          model,
+          analysisPrompt,
+          apiKey,
+          attemptTimeoutMs || REQUEST_TIMEOUT_MS
+        ),
+    });
+
     const elapsedMs = Date.now() - startTime;
-    const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
-    console.error(
-      `[ResumeAnalysis] stage="upstream_request" model="${activeModel}" status=${timedOut ? 504 : 503} elapsedMs=${elapsedMs} errorName="${error?.name}" message="${error?.message}"`
-    );
-    return errorResponse(
-      timedOut
-        ? "The AI service took too long to respond. Please try again."
-        : "Could not reach the AI service. Check your connection and try again.",
-      timedOut ? 504 : 503,
-      timedOut ? "timeout" : "network",
-    );
-  }
 
-  // If primary model hit 503 (high demand) or 429 (model-specific limit), attempt fallback
-  if (!upstream.ok && (upstream.status === 503 || upstream.status === 429) && activeModel !== FALLBACK_MODEL) {
-    console.warn(
-      `[ResumeAnalysis] Primary model "${activeModel}" returned status ${upstream.status}. Retrying with fallback model "${FALLBACK_MODEL}"...`
-    );
-    activeModel = FALLBACK_MODEL;
+    if (!result.ok) {
+      if (result.errorCode === "timeout") {
+        return {
+          status: 504,
+          payload: {
+            error: "The AI service took too long to respond. Please try again.",
+            code: "timeout",
+          },
+        };
+      }
+      if (result.errorCode === "network") {
+        return {
+          status: 503,
+          payload: {
+            error:
+              "Could not reach the AI service. Check your connection and try again.",
+            code: "network",
+          },
+        };
+      }
+      if (result.errorCode === "rate_limited") {
+        return {
+          status: 429,
+          payload: {
+            error:
+              "The AI usage limit was reached. Please wait a minute and try again.",
+            code: "rate_limited",
+          },
+        };
+      }
+      if (result.errorCode === "auth") {
+        return {
+          status: 502,
+          payload: {
+            error: "The AI service rejected the server's API key.",
+            code: "auth",
+          },
+        };
+      }
+      if (result.errorCode === "upstream_bad_request") {
+        return {
+          status: 502,
+          payload: {
+            error:
+              "The AI service could not process this request (invalid request or model).",
+            code: "upstream_bad_request",
+          },
+        };
+      }
+      if (result.errorCode === "model_not_found") {
+        return {
+          status: 502,
+          payload: {
+            error:
+              "The configured AI model is not available. Update GEMINI_HIGH_REASONING_MODEL on the server.",
+            code: "model_not_found",
+          },
+        };
+      }
+      if (result.errorCode === "service_unavailable") {
+        return {
+          status: 503,
+          payload: {
+            error:
+              "The AI service is temporarily experiencing high demand. Please try again in a moment.",
+            code: "service_unavailable",
+          },
+        };
+      }
+      return {
+        status: 502,
+        payload: {
+          error:
+            "The AI service is temporarily unavailable. Please try again later.",
+          code: "upstream_error",
+        },
+      };
+    }
+
+    let feedback = null;
     try {
-      upstream = await requestInteractions(
-        activeModel,
-        analysisPrompt,
-        apiKey,
-        REQUEST_TIMEOUT_MS,
-      );
-    } catch (fallbackError) {
+      const data = await result.response.json();
+      feedback = parseModelOutput(data);
+    } catch (parseError) {
+      const safeParseMsg = redactApiKey(String(parseError?.message || ""), apiKey);
       console.error(
-        `[ResumeAnalysis] Fallback model "${activeModel}" failed: ${fallbackError?.message}`
+        `[ResumeAnalysis] stage="parsing" model="${result.modelUsed}" status=502 elapsedMs=${elapsedMs} parseError="${safeParseMsg}"`
       );
-    }
-  }
-
-  const elapsedMs = Date.now() - startTime;
-  if (!upstream.ok) {
-    let reason = "";
-    try {
-      const errorBody = await upstream.json();
-      reason = String(errorBody?.error?.message ?? "")
-        .replaceAll(apiKey, "[redacted]")
-        .slice(0, 300);
-    } catch {
-      reason = "";
+      feedback = null;
     }
 
-    console.error(
-      `[ResumeAnalysis] stage="upstream_response" model="${activeModel}" upstreamStatus=${upstream.status} elapsedMs=${elapsedMs} reason="${reason}"`
+    if (!feedback) {
+      return {
+        status: 502,
+        payload: {
+          error: "The AI returned an unreadable response. Please try again.",
+          code: "bad_response",
+        },
+      };
+    }
+
+    if (serverAnalysisCache.size >= MAX_SERVER_CACHE_ENTRIES) {
+      const oldestKey = serverAnalysisCache.keys().next().value;
+      if (oldestKey) serverAnalysisCache.delete(oldestKey);
+    }
+    serverAnalysisCache.set(cacheKey, {
+      feedback,
+      model: result.modelUsed,
+      fallbackUsed: result.fallbackUsed,
+      timestamp: Date.now(),
+    });
+
+    console.log(
+      `[ResumeAnalysis] stage="completed" model="${result.modelUsed}" fallbackUsed=${result.fallbackUsed} status=200 elapsedMs=${Date.now() - startTime} overallScore=${feedback.overallScore}`
     );
 
-    if (upstream.status === 429) {
-      return errorResponse(
-        "The AI usage limit was reached. Please wait a minute and try again.",
-        429,
-        "rate_limited",
-      );
-    }
-    if (upstream.status === 401 || upstream.status === 403) {
-      return errorResponse(
-        "The AI service rejected the server's API key.",
-        502,
-        "auth",
-      );
-    }
-    if (upstream.status === 400) {
-      return errorResponse(
-        "The AI service could not process this request (invalid request or model).",
-        502,
-        "upstream_bad_request",
-      );
-    }
-    if (upstream.status === 404) {
-      return errorResponse(
-        "The configured AI model is not available. Update GEMINI_MODEL on the server.",
-        502,
-        "model_not_found",
-      );
-    }
-    if (upstream.status === 503) {
-      return errorResponse(
-        "The AI service is temporarily experiencing high demand. Please try again in a moment.",
-        503,
-        "service_unavailable",
-      );
-    }
-    return errorResponse(
-      "The AI service is temporarily unavailable. Please try again later.",
-      502,
-      "upstream_error",
-    );
-  }
+    return {
+      status: 200,
+      payload: {
+        feedback,
+        model: result.modelUsed,
+        fallbackUsed: result.fallbackUsed,
+      },
+    };
+  };
 
-  let feedback = null;
-  console.log(`[ResumeAnalysis] stage="parsing" model="${activeModel}" elapsedMs=${elapsedMs}`);
+  const pendingPromise = runAnalysis();
+  inFlightAnalysisRequests.set(cacheKey, pendingPromise);
+
   try {
-    const data = await upstream.json();
-    feedback = parseModelOutput(data);
-  } catch (parseError) {
-    console.error(
-      `[ResumeAnalysis] stage="parsing" model="${activeModel}" status=502 elapsedMs=${Date.now() - startTime} parseError="${parseError?.message}"`
-    );
-    feedback = null;
+    const outcome = await pendingPromise;
+    return Response.json(outcome.payload, { status: outcome.status });
+  } finally {
+    inFlightAnalysisRequests.delete(cacheKey);
   }
-
-  if (!feedback) {
-    return errorResponse(
-      "The AI returned an unreadable response. Please try again.",
-      502,
-      "bad_response",
-    );
-  }
-
-  console.log(
-    `[ResumeAnalysis] stage="completed" model="${activeModel}" status=200 elapsedMs=${Date.now() - startTime} overallScore=${feedback.overallScore}`
-  );
-
-  return Response.json({ feedback });
 }

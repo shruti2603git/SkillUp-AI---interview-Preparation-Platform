@@ -1,7 +1,6 @@
 import Link from "next/link";
 import DashboardSummaryCard from "@/components/ui/DashboardSummaryCard";
 import PageHeader from "@/components/ui/PageHeader";
-import PlaceholderNotice from "@/components/ui/PlaceholderNotice";
 import { dashboardSummary } from "@/lib/mock/dashboard";
 
 export const metadata = {
@@ -13,10 +12,8 @@ export default function DashboardPage() {
     <div>
       <PageHeader
         title="Dashboard"
-        description="A simple overview of interview and aptitude practice. Values below are labeled sample data for this academic prototype."
+        description="Track your mock interview and resume preparation."
       />
-
-      <PlaceholderNotice>{dashboardSummary.notice}</PlaceholderNotice>
 
       <section className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {dashboardSummary.cards.map((card) => (
@@ -55,10 +52,7 @@ export default function DashboardPage() {
 
       <section className="mt-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-base font-semibold text-slate-900">Recent activity</h2>
-        <p className="mt-1 text-sm text-slate-500">
-          These items are mock examples so the page does not look empty.
-        </p>
-        <ul className="mt-4 list-disc space-y-2 pl-5 text-sm text-slate-700">
+        <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-slate-700">
           {dashboardSummary.recentActivity.map((item) => (
             <li key={item}>{item}</li>
           ))}

@@ -10,12 +10,17 @@ import {
 } from "@/lib/resumeValidation";
 import { extractResumeText } from "@/lib/resumeExtraction";
 import {
+  clearCachedResumeAnalysis,
   createResumeId,
   getActiveResumeRef,
+  getCachedResumeAnalysis,
   getExtractedResumeText,
+  getResumeAnalysisById,
   getResumeFile,
   getSharedJobContext,
+  saveResumeAnalysisToHistory,
   setActiveResumeRef,
+  setCachedResumeAnalysis,
   setExtractedResumeText,
   setResumeFile,
   setSharedJobContext,
@@ -32,9 +37,11 @@ export default function ResumeAnalyzer() {
   const router = useRouter();
   const fileInputRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const isSubmittingRef = useRef(false);
   const searchParams = useSearchParams();
   const requestedResumeId = searchParams.get("resumeId");
   const requestedFileName = searchParams.get("fileName");
+  const requestedAnalysisId = searchParams.get("analysisId");
   const urlJobTitle = searchParams.get("jobTitle") || "";
   const urlCompanyName = searchParams.get("companyName") || "";
 
@@ -47,20 +54,9 @@ export default function ResumeAnalyzer() {
       ? getFileTypeLabel(getFileExtension(requestedFileName))
       : "",
   );
-  const [jobTitle, setJobTitle] = useState(() => {
-    if (urlJobTitle) return urlJobTitle;
-    const shared = getSharedJobContext(requestedResumeId);
-    return shared?.jobTitle || "";
-  });
-  const [companyName, setCompanyName] = useState(() => {
-    if (urlCompanyName) return urlCompanyName;
-    const shared = getSharedJobContext(requestedResumeId);
-    return shared?.companyName || "";
-  });
-  const [jobDescription, setJobDescription] = useState(() => {
-    const shared = getSharedJobContext(requestedResumeId);
-    return shared?.jobDescription || "";
-  });
+  const [jobTitle, setJobTitle] = useState(urlJobTitle);
+  const [companyName, setCompanyName] = useState(urlCompanyName);
+  const [jobDescription, setJobDescription] = useState("");
   const [error, setError] = useState("");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
@@ -84,6 +80,20 @@ export default function ResumeAnalyzer() {
     let isCurrentSelection = true;
 
     async function loadSelectedResume() {
+      // Hydrate saved analysis feedback if loaded with an analysisId parameter
+      if (requestedAnalysisId) {
+        const saved = getResumeAnalysisById(requestedAnalysisId);
+        if (saved?.feedback && isCurrentSelection) {
+          setFeedback(saved.feedback);
+          setIsMockFeedback(Boolean(saved.isMock));
+          if (saved.fileName) setSelectedName(saved.fileName);
+          if (saved.jobTitle) setJobTitle(saved.jobTitle);
+          if (saved.companyName) setCompanyName(saved.companyName);
+          if (saved.jobDescription) setJobDescription(saved.jobDescription);
+          setHasSubmitted(true);
+        }
+      }
+
       let resumeId = requestedResumeId;
       let fileName = requestedFileName;
 
@@ -172,7 +182,30 @@ export default function ResumeAnalyzer() {
     return () => {
       isCurrentSelection = false;
     };
-  }, [requestedResumeId, requestedFileName, urlJobTitle, urlCompanyName]);
+  }, [
+    requestedResumeId,
+    requestedFileName,
+    requestedAnalysisId,
+    urlJobTitle,
+    urlCompanyName,
+  ]);
+
+  // Derive cached analysis for the exact current inputs without cascading useEffect setState
+  const cachedForCurrentInputs =
+    selectedText && selectedText.trim().length >= 50
+      ? getCachedResumeAnalysis({
+          resumeText: selectedText,
+          jobTitle,
+          companyName,
+          jobDescription,
+        })
+      : null;
+  const activeFeedback =
+    (hasSubmitted && feedback) || cachedForCurrentInputs?.feedback || null;
+  const activeIsMock =
+    hasSubmitted && feedback
+      ? isMockFeedback
+      : Boolean(cachedForCurrentInputs?.mock);
 
   async function handleFileChange(event) {
     const file = event.target.files?.[0];
@@ -238,6 +271,8 @@ export default function ResumeAnalyzer() {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    isSubmittingRef.current = false;
+    clearCachedResumeAnalysis();
     setSelectedFile(null);
     setSelectedText("");
     setSkills([]);
@@ -291,12 +326,14 @@ export default function ResumeAnalyzer() {
 
   async function handleSubmit(event) {
     event.preventDefault();
-    if (isAnalyzing || isExtracting || isResolvingSavedResume) {
+    if (
+      isSubmittingRef.current ||
+      isAnalyzing ||
+      isExtracting ||
+      isResolvingSavedResume
+    ) {
       return;
     }
-
-    setHasSubmitted(false);
-    setFeedback(null);
 
     if (!selectedFile && !selectedText) {
       setError("Choose a PDF or DOCX resume before analyzing.");
@@ -304,6 +341,9 @@ export default function ResumeAnalyzer() {
       return;
     }
 
+    isSubmittingRef.current = true;
+    setHasSubmitted(false);
+    setFeedback(null);
     setError("");
     setIsAnalyzing(true);
 
@@ -346,6 +386,33 @@ export default function ResumeAnalyzer() {
         );
       }
 
+      const cacheInputs = {
+        resumeText: extractedText,
+        jobTitle,
+        companyName,
+        jobDescription,
+      };
+      const cachedResult = getCachedResumeAnalysis(cacheInputs);
+      if (cachedResult?.feedback) {
+        clearTimeout(timeoutId);
+        saveResumeAnalysisToHistory({
+          fileName:
+            selectedName || selectedFile?.name || requestedFileName || "Resume.pdf",
+          resumeId,
+          jobTitle: jobTitle.trim(),
+          companyName: companyName.trim(),
+          jobDescription: jobDescription.trim(),
+          feedback: cachedResult.feedback,
+          isMock: Boolean(cachedResult.mock),
+          model: cachedResult.model || "",
+          analyzedAt: new Date().toISOString(),
+        });
+        setFeedback(cachedResult.feedback);
+        setIsMockFeedback(Boolean(cachedResult.mock));
+        setHasSubmitted(true);
+        return;
+      }
+
       const response = await fetch("/api/resume-analysis", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -367,6 +434,23 @@ export default function ResumeAnalyzer() {
         );
       }
 
+      setCachedResumeAnalysis(cacheInputs, {
+        feedback: result.feedback,
+        mock: Boolean(result.mock),
+        model: result.model || "",
+      });
+      saveResumeAnalysisToHistory({
+        fileName:
+          selectedName || selectedFile?.name || requestedFileName || "Resume.pdf",
+        resumeId,
+        jobTitle: jobTitle.trim(),
+        companyName: companyName.trim(),
+        jobDescription: jobDescription.trim(),
+        feedback: result.feedback,
+        isMock: Boolean(result.mock),
+        model: result.model || "",
+        analyzedAt: new Date().toISOString(),
+      });
       setFeedback(result.feedback);
       setIsMockFeedback(Boolean(result.mock));
       setHasSubmitted(true);
@@ -388,6 +472,7 @@ export default function ResumeAnalyzer() {
       }
     } finally {
       abortControllerRef.current = null;
+      isSubmittingRef.current = false;
       setIsAnalyzing(false);
     }
   }
@@ -461,38 +546,6 @@ export default function ResumeAnalyzer() {
           </div>
         ) : null}
 
-        {selectedText ? (
-          <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <summary className="cursor-pointer text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              View extracted text
-            </summary>
-            <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap font-sans text-xs leading-5 text-slate-600">
-              {selectedText}
-            </pre>
-          </details>
-        ) : null}
-
-        {skills.length > 0 ? (
-          <div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50 p-3">
-            <h3 className="text-sm font-semibold text-indigo-900">
-              Skills found in resume text
-            </h3>
-            <ul
-              className="mt-2 flex flex-wrap gap-2"
-              aria-label="Extracted skills"
-            >
-              {skills.map((skill) => (
-                <li
-                  key={skill}
-                  className="rounded-full bg-white px-3 py-1 text-xs font-medium text-indigo-800 ring-1 ring-indigo-200"
-                >
-                  {skill}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-
         <p className="mt-3 text-xs leading-5 text-slate-500">
           Accepted formats: PDF and DOCX. Maximum file size: 10 MB.
         </p>
@@ -515,8 +568,7 @@ export default function ResumeAnalyzer() {
           Optional job details
         </h2>
         <p className="mt-1 text-sm leading-6 text-slate-600">
-          Add a job posting if you want to prepare for future match insights.
-          All fields are optional.
+          Add a target role or job description to tailor the analysis to a specific position.
         </p>
 
         <div className="mt-5 grid gap-4 sm:grid-cols-2">
@@ -525,7 +577,11 @@ export default function ResumeAnalyzer() {
             <input
               type="text"
               value={jobTitle}
-              onChange={(event) => setJobTitle(event.target.value)}
+              onChange={(event) => {
+                setJobTitle(event.target.value);
+                setHasSubmitted(false);
+                setFeedback(null);
+              }}
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-normal text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
               placeholder="e.g. Software Engineer"
             />
@@ -535,7 +591,11 @@ export default function ResumeAnalyzer() {
             <input
               type="text"
               value={companyName}
-              onChange={(event) => setCompanyName(event.target.value)}
+              onChange={(event) => {
+                setCompanyName(event.target.value);
+                setHasSubmitted(false);
+                setFeedback(null);
+              }}
               className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-normal text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
               placeholder="e.g. Example Technologies"
             />
@@ -546,12 +606,36 @@ export default function ResumeAnalyzer() {
           Job description
           <textarea
             value={jobDescription}
-            onChange={(event) => setJobDescription(event.target.value)}
+            onChange={(event) => {
+              setJobDescription(event.target.value);
+              setHasSubmitted(false);
+              setFeedback(null);
+            }}
             rows={7}
             className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-normal leading-6 text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
             placeholder="Paste a job posting here (optional)"
           />
         </label>
+
+        {error ? (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm leading-6 text-red-800 flex items-start justify-between gap-3"
+          >
+            <div>
+              <p className="font-semibold">Analysis Notice</p>
+              <p className="mt-0.5 text-xs text-red-700">{error}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setError("")}
+              className="text-red-700 font-bold hover:text-red-900"
+              aria-label="Dismiss error"
+            >
+              &times;
+            </button>
+          </div>
+        ) : null}
 
         <div className="mt-5 flex flex-wrap gap-3">
           <button
@@ -617,8 +701,23 @@ export default function ResumeAnalyzer() {
           )}
           jobTitle={jobTitle?.trim()}
         />
-      ) : hasSubmitted && feedback ? (
-        <ResumeFeedbackView feedback={feedback} isMock={isMockFeedback} />
+      ) : activeFeedback ? (
+        <div className="space-y-4">
+          {requestedAnalysisId ? (
+            <div className="flex items-center justify-between rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 text-xs">
+              <span className="font-medium text-indigo-900">
+                Viewing saved analysis for <strong>{selectedName || "Resume"}</strong>
+              </span>
+              <Link
+                href="/resume-analyzer/history"
+                className="font-semibold text-indigo-700 hover:text-indigo-900 hover:underline"
+              >
+                &larr; Back to Analysis History
+              </Link>
+            </div>
+          ) : null}
+          <ResumeFeedbackView feedback={activeFeedback} isMock={activeIsMock} />
+        </div>
       ) : (
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="font-semibold text-slate-900">Analysis results</h2>

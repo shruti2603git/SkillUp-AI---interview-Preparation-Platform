@@ -41,7 +41,7 @@ export default function AppSidebar({
       <aside
         id="main-navigation"
         aria-label="Main navigation"
-        className={`fixed inset-y-0 left-0 z-40 flex w-72 -translate-x-full flex-col border-r border-slate-200 bg-white shadow-xl transition-transform duration-200 md:static md:z-auto md:translate-x-0 md:shadow-none ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 -translate-x-full flex-col border-r border-slate-200 bg-white shadow-xl transition-transform duration-200 md:sticky md:top-0 md:h-screen md:shrink-0 md:z-30 md:translate-x-0 md:shadow-none ${
           isOpen ? "translate-x-0" : ""
         } md:w-16 ${isExpanded ? "md:w-64" : ""}`}
       >

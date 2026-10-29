@@ -8,12 +8,15 @@ import {
   validateResumeFile,
 } from "@/lib/resumeValidation";
 import {
+  getResumeFile,
+  getSessionResumeList,
   removeExtractedResumeText,
   removeResumeFile,
+  removeSessionResumeListItem,
+  saveSessionResumeList,
   setResumeFile,
 } from "@/lib/resumeSession";
 import PageHeader from "@/components/ui/PageHeader";
-import PlaceholderNotice from "@/components/ui/PlaceholderNotice";
 
 function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -35,6 +38,20 @@ export default function ResumeManager() {
   const [resumes, setResumes] = useState([]);
   const [pendingRemovalId, setPendingRemovalId] = useState(null);
   const [message, setMessage] = useState(null);
+
+  useEffect(() => {
+    async function hydrateResumes() {
+      const stored = getSessionResumeList();
+      if (stored.length > 0) {
+        const hydrated = stored.map((item) => ({
+          ...item,
+          file: getResumeFile(item.id) || null,
+        }));
+        setResumes(hydrated);
+      }
+    }
+    hydrateResumes();
+  }, []);
 
   useEffect(() => {
     if (pendingRemovalId) {
@@ -88,7 +105,11 @@ export default function ResumeManager() {
 
     if (addedResumes.length > 0) {
       addedResumes.forEach((resume) => setResumeFile(resume.id, resume.file));
-      setResumes((currentResumes) => [...currentResumes, ...addedResumes]);
+      setResumes((currentResumes) => {
+        const updated = [...currentResumes, ...addedResumes];
+        saveSessionResumeList(updated);
+        return updated;
+      });
       setMessage({
         type: "success",
         text: `${addedResumes.length} resume${addedResumes.length === 1 ? "" : "s"} added for this session.`,
@@ -113,6 +134,7 @@ export default function ResumeManager() {
   function removeResume(resumeId) {
     removeResumeFile(resumeId);
     removeExtractedResumeText(resumeId);
+    removeSessionResumeListItem(resumeId);
     setResumes((currentResumes) =>
       currentResumes.filter((resume) => resume.id !== resumeId),
     );
@@ -123,18 +145,70 @@ export default function ResumeManager() {
     });
   }
 
+  function handleOpenPdf(resume) {
+    setMessage(null);
+
+    const file = resume.file || getResumeFile(resume.id);
+
+    if (!file || !(file instanceof Blob) || file.size === 0) {
+      setMessage({
+        type: "error",
+        text: `The PDF file "${resume.name}" is no longer available in this browser session. Please re-upload it.`,
+      });
+      return;
+    }
+
+    try {
+      const pdfBlob =
+        file.type === "application/pdf"
+          ? file
+          : new Blob([file], { type: "application/pdf" });
+
+      const objectUrl = URL.createObjectURL(pdfBlob);
+      let newTab = null;
+      try {
+        newTab = window.open(objectUrl, "_blank");
+      } catch {
+        newTab = null;
+      }
+
+      const isBlocked =
+        !newTab || newTab.closed || typeof newTab.closed === "undefined";
+
+      if (isBlocked) {
+        setMessage({
+          type: "error",
+          text: "Pop-up was blocked. Please allow pop-ups for this site to view the PDF in a new tab.",
+        });
+      } else {
+        try {
+          newTab.opener = null;
+        } catch {
+          // ignore
+        }
+      }
+
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // ignore
+        }
+      }, 60000);
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text: `Failed to open PDF: ${err?.message || "Unknown error"}`,
+      });
+    }
+  }
+
   return (
     <div>
       <PageHeader
         title="My Resumes"
-        description="Add resumes temporarily to use while exploring SkillUp AI. Files stay in your browser memory and are not uploaded or permanently saved."
+        description="Manage resumes for this session to use in Resume Analyzer and Interview Practice. Files stay in your browser memory."
       />
-
-      <PlaceholderNotice>
-        Your resume list is temporary and may disappear if you refresh or close
-        this page. Uploading, cloud storage, and resume analysis are planned for
-        later phases.
-      </PlaceholderNotice>
 
       <section className="mt-6 rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center">
         <p className="text-sm font-medium text-slate-800">Add a resume</p>
@@ -186,17 +260,36 @@ export default function ResumeManager() {
           </div>
         ) : (
           <div className="mt-3 space-y-3">
-            {resumes.map((resume) => (
-              <article
-                key={resume.id}
-                className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
-              >
-                <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div className="min-w-0">
-                    <p className="wrap-break-word font-medium text-slate-900">
-                      {resume.name}
-                    </p>
-                    <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-500 sm:grid-cols-3">
+            {resumes.map((resume) => {
+              const isPdf =
+                getFileExtension(resume.name) === ".pdf" ||
+                resume.name.toLowerCase().endsWith(".pdf");
+
+              return (
+                <article
+                  key={resume.id}
+                  className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+                >
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1 pr-0 sm:pr-4">
+                      {isPdf ? (
+                        <p className="wrap-break-word font-medium">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPdf(resume)}
+                            className="text-left font-medium text-slate-900 transition hover:text-indigo-600 hover:underline focus:outline-none focus:ring-2 focus:ring-indigo-500 rounded cursor-pointer"
+                            title={`Open ${resume.name} in a new tab`}
+                            aria-label={`Open ${resume.name} in a new tab`}
+                          >
+                            {resume.name}
+                          </button>
+                        </p>
+                      ) : (
+                        <p className="wrap-break-word font-medium text-slate-900">
+                          {resume.name}
+                        </p>
+                      )}
+                      <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 text-sm text-slate-500 sm:grid-cols-3">
                       <div>
                         <dt className="sr-only">File type</dt>
                         <dd>{resume.type}</dd>
@@ -212,7 +305,7 @@ export default function ResumeManager() {
                     </dl>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
                     <Link
                       href={{
                         pathname: "/resume-analyzer",
@@ -221,7 +314,7 @@ export default function ResumeManager() {
                           fileName: resume.name,
                         },
                       }}
-                      className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+                      className="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 whitespace-nowrap"
                     >
                       Analyze Resume
                     </Link>
@@ -233,7 +326,7 @@ export default function ResumeManager() {
                           fileName: resume.name,
                         },
                       }}
-                      className="rounded-lg border border-indigo-600 bg-white px-3 py-2 text-sm font-semibold text-indigo-600 transition hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+                      className="rounded-lg border border-indigo-600 bg-white px-3 py-2 text-sm font-semibold text-indigo-600 transition hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 whitespace-nowrap"
                     >
                       Take Interview
                     </Link>
@@ -241,24 +334,19 @@ export default function ResumeManager() {
                       <div
                         role="alertdialog"
                         aria-labelledby={`remove-title-${resume.id}`}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 sm:flex sm:items-center sm:justify-between sm:gap-4"
+                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 whitespace-nowrap"
                       >
-                        <div>
-                          <h3
-                            id={`remove-title-${resume.id}`}
-                            className="text-sm font-semibold text-slate-900"
-                          >
-                            Remove this resume?
-                          </h3>
-                          <p className="mt-1 text-xs leading-5 text-slate-600">
-                            This only removes the temporary item from this page.
-                          </p>
-                        </div>
-                        <div className="mt-3 flex shrink-0 gap-2 sm:mt-0">
+                        <span
+                          id={`remove-title-${resume.id}`}
+                          className="text-sm font-semibold text-slate-900"
+                        >
+                          Remove this resume?
+                        </span>
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setPendingRemovalId(null)}
-                            className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+                            className="rounded-lg px-2.5 py-1 text-sm font-semibold text-slate-700 ring-1 ring-slate-300 hover:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
                           >
                             Cancel
                           </button>
@@ -266,7 +354,7 @@ export default function ResumeManager() {
                             ref={confirmButtonRef}
                             type="button"
                             onClick={() => removeResume(resume.id)}
-                            className="rounded-lg bg-red-600 px-3 py-2 text-sm font-semibold text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2"
+                            className="rounded-lg bg-red-600 px-2.5 py-1 text-sm font-semibold text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2"
                           >
                             Remove resume
                           </button>
@@ -276,7 +364,7 @@ export default function ResumeManager() {
                       <button
                         type="button"
                         onClick={() => setPendingRemovalId(resume.id)}
-                        className="rounded-lg px-3 py-2 text-sm font-semibold text-red-700 ring-1 ring-red-200 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2"
+                        className="rounded-lg px-3 py-2 text-sm font-semibold text-red-700 ring-1 ring-red-200 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 whitespace-nowrap"
                         aria-label={`Remove ${resume.name}`}
                       >
                         Remove
@@ -285,8 +373,9 @@ export default function ResumeManager() {
                   </div>
                 </div>
               </article>
-            ))}
-          </div>
+            );
+          })}
+        </div>
         )}
       </section>
     </div>
