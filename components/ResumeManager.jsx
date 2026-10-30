@@ -70,6 +70,15 @@ export default function ResumeManager() {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [pendingRemovalId]);
 
+  // Auto-dismiss resume added/removed status messages after 2 seconds
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => {
+      setMessage(null);
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
   function handleFileSelection(event) {
     const selectedFiles = Array.from(event.target.files ?? []);
     const errors = [];

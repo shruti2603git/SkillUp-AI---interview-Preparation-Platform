@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, useCallback, useSyncExternalStore } from "
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
+  clearActiveInterviewSessionPointer,
+  clearInterviewSession,
   getInterviewSession,
   updateInterviewSession,
 } from "@/lib/interviewSession";
@@ -574,6 +576,7 @@ function InterviewSessionInner({ sessionId, requestedTab = "" }) {
     isEndingRef.current = false;
     return () => {
       isEndingRef.current = true;
+      isStartingFlowRef.current = false;
       stopActiveCapture();
       if (turnAbortControllerRef.current) {
         turnAbortControllerRef.current.abort();
@@ -1003,8 +1006,14 @@ function InterviewSessionInner({ sessionId, requestedTab = "" }) {
         await requestMicrophoneAccess({
           skipIfGranted: micPermission === "granted",
         });
+        if (isEndingRef.current || isEvaluatingRef.current) {
+          return;
+        }
         setMicPermission("granted");
       } catch (err) {
+        if (isEndingRef.current || isEvaluatingRef.current) {
+          return;
+        }
         const isUnsupported =
           err.code === "device_not_found" ||
           err.code === "unsupported" ||
@@ -1115,6 +1124,18 @@ function InterviewSessionInner({ sessionId, requestedTab = "" }) {
     askQuestion(currentQuestion, currentQuestionNumber, isFollowUp, focusArea);
   };
 
+  const handleExitToSetup = useCallback(() => {
+    // If the interview has not started yet (no question asked and no answers), clean up unstarted session
+    if (
+      sessionStatus === "ready" &&
+      transcript.length === 0 &&
+      !currentQuestion
+    ) {
+      clearInterviewSession(sessionId);
+      clearActiveInterviewSessionPointer();
+    }
+  }, [sessionId, sessionStatus, transcript.length, currentQuestion]);
+
   if (!sessionId || !sessionData || sessionData.id !== sessionId) {
     return (
       <div className="flex min-h-[400px] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-8 text-center space-y-4">
@@ -1144,6 +1165,7 @@ function InterviewSessionInner({ sessionId, requestedTab = "" }) {
         </p>
         <Link
           href="/interview-practice"
+          onClick={handleExitToSetup}
           className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 shadow-sm"
         >
           Go to Interview Setup
@@ -1184,6 +1206,7 @@ function InterviewSessionInner({ sessionId, requestedTab = "" }) {
           <div className="flex items-center gap-2">
             <Link
               href="/interview-practice"
+              onClick={handleExitToSetup}
               className="text-xs font-medium text-slate-500 hover:text-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-500 rounded"
             >
               &larr; Exit to Setup

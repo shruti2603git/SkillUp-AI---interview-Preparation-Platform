@@ -135,6 +135,15 @@ export default function ResumeAnalysisHistoryView() {
                 <strong className="text-slate-800">{dateFormatted}</strong>
               </p>
             )}
+            {selectedEntry.lastUsedAt &&
+              selectedEntry.lastUsedAt !== selectedEntry.analyzedAt && (
+                <p>
+                  Last accessed:{" "}
+                  <strong className="text-slate-800">
+                    {formatDateTime(selectedEntry.lastUsedAt)}
+                  </strong>
+                </p>
+              )}
             {selectedEntry.jobTitle && (
               <p>
                 Target Role:{" "}
@@ -305,6 +314,12 @@ export default function ResumeAnalysisHistoryView() {
                           Analyzed on: {analyzedDate}
                         </p>
                       )}
+                      {item.lastUsedAt &&
+                        item.lastUsedAt !== item.analyzedAt && (
+                          <p className="text-xs text-slate-500">
+                            Last accessed: {formatDateTime(item.lastUsedAt)}
+                          </p>
+                        )}
                     </div>
 
                     <div className="shrink-0">

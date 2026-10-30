@@ -175,6 +175,33 @@ export default function InterviewPracticeView() {
   const savedInterviews = historyItems.filter(isSavedInterview);
   const savedQuestionLists = historyItems.filter(isSavedQuestionList);
 
+  // Ensure interview starting loading state is always reset when setup view is active / revisited
+  useEffect(() => {
+    isStartingRef.current = false;
+
+    async function resetStartingState() {
+      setIsStartingSession(false);
+      isStartingRef.current = false;
+    }
+    resetStartingState();
+
+    function handleWindowActive() {
+      setIsStartingSession(false);
+      isStartingRef.current = false;
+    }
+
+    window.addEventListener("pageshow", handleWindowActive);
+    window.addEventListener("focus", handleWindowActive);
+    window.addEventListener("popstate", handleWindowActive);
+
+    return () => {
+      window.removeEventListener("pageshow", handleWindowActive);
+      window.removeEventListener("focus", handleWindowActive);
+      window.removeEventListener("popstate", handleWindowActive);
+      isStartingRef.current = false;
+    };
+  }, []);
+
   // Load resume and hydrate job context on mount or param change
   useEffect(() => {
     let isCurrent = true;
@@ -291,6 +318,8 @@ export default function InterviewPracticeView() {
   }, [requestedResumeId, requestedFileName, urlJobTitle, urlCompanyName, requestedView]);
 
   function handleSwitchView(targetView) {
+    setIsStartingSession(false);
+    isStartingRef.current = false;
     setActiveProbableEntry(null);
     setExpandedTranscriptId(null);
     setProbableQuestionsError("");
@@ -643,6 +672,13 @@ export default function InterviewPracticeView() {
       });
 
       router.push(`/interview-practice/session?sessionId=${sessionId}`);
+
+      // Auto-reset starting state after navigation transition starts so the button
+      // never remains stuck if the user cancels, aborts, or navigates back.
+      setTimeout(() => {
+        setIsStartingSession(false);
+        isStartingRef.current = false;
+      }, 3000);
     } catch (err) {
       console.error("Failed to initialize session:", err);
       setIsStartingSession(false);

@@ -11,7 +11,9 @@ import {
 import { extractResumeText } from "@/lib/resumeExtraction";
 import {
   clearCachedResumeAnalysis,
+  createResumeAnalysisFingerprint,
   createResumeId,
+  findMatchingResumeAnalysisInHistory,
   getActiveResumeRef,
   getCachedResumeAnalysis,
   getExtractedResumeText,
@@ -37,6 +39,8 @@ export default function ResumeAnalyzer() {
   const router = useRouter();
   const fileInputRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const analysisRequestIdRef = useRef(0);
+  const isIntentionalResetRef = useRef(false);
   const isSubmittingRef = useRef(false);
   const searchParams = useSearchParams();
   const requestedResumeId = searchParams.get("resumeId");
@@ -66,12 +70,19 @@ export default function ResumeAnalyzer() {
   const [hasSubmitted, setHasSubmitted] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [isMockFeedback, setIsMockFeedback] = useState(false);
+  const analyzedResumeIdRef = useRef(null);
 
   // Clean up any in-flight request when navigating away or unmounting
   useEffect(() => {
     return () => {
+      analysisRequestIdRef.current += 1;
+      isIntentionalResetRef.current = true;
       if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
+        try {
+          abortControllerRef.current.abort("unmount");
+        } catch {
+          // ignore
+        }
       }
     };
   }, []);
@@ -91,7 +102,9 @@ export default function ResumeAnalyzer() {
           if (saved.companyName) setCompanyName(saved.companyName);
           if (saved.jobDescription) setJobDescription(saved.jobDescription);
           setHasSubmitted(true);
+          analyzedResumeIdRef.current = saved.resumeId || requestedAnalysisId;
         }
+        return;
       }
 
       let resumeId = requestedResumeId;
@@ -102,6 +115,29 @@ export default function ResumeAnalyzer() {
         if (activeRef?.resumeId) {
           resumeId = activeRef.resumeId;
           fileName = activeRef.fileName;
+        }
+      }
+
+      // If a different resume is selected than the one previously analyzed, clear previous results
+      if (
+        analyzedResumeIdRef.current &&
+        resumeId &&
+        analyzedResumeIdRef.current !== resumeId
+      ) {
+        if (isCurrentSelection) {
+          setFeedback(null);
+          setHasSubmitted(false);
+          setError("");
+          setIsAnalyzing(false);
+          analyzedResumeIdRef.current = null;
+        }
+      } else if (!resumeId && analyzedResumeIdRef.current) {
+        if (isCurrentSelection) {
+          setFeedback(null);
+          setHasSubmitted(false);
+          setError("");
+          setIsAnalyzing(false);
+          analyzedResumeIdRef.current = null;
         }
       }
 
@@ -190,28 +226,15 @@ export default function ResumeAnalyzer() {
     urlCompanyName,
   ]);
 
-  // Derive cached analysis for the exact current inputs without cascading useEffect setState
-  const cachedForCurrentInputs =
-    selectedText && selectedText.trim().length >= 50
-      ? getCachedResumeAnalysis({
-          resumeText: selectedText,
-          jobTitle,
-          companyName,
-          jobDescription,
-        })
-      : null;
-  const activeFeedback =
-    (hasSubmitted && feedback) || cachedForCurrentInputs?.feedback || null;
-  const activeIsMock =
-    hasSubmitted && feedback
-      ? isMockFeedback
-      : Boolean(cachedForCurrentInputs?.mock);
+  const activeFeedback = hasSubmitted && feedback ? feedback : null;
+  const activeIsMock = Boolean(hasSubmitted && feedback && isMockFeedback);
 
   async function handleFileChange(event) {
     const file = event.target.files?.[0];
     setError("");
     setHasSubmitted(false);
     setFeedback(null);
+    analyzedResumeIdRef.current = null;
 
     if (!file) {
       return;
@@ -267,8 +290,14 @@ export default function ResumeAnalyzer() {
   }
 
   function resetAnalyzer() {
+    analysisRequestIdRef.current += 1;
+    isIntentionalResetRef.current = true;
     if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
+      try {
+        abortControllerRef.current.abort("user_reset");
+      } catch {
+        // ignore
+      }
       abortControllerRef.current = null;
     }
     isSubmittingRef.current = false;
@@ -285,6 +314,8 @@ export default function ResumeAnalyzer() {
     setIsAnalyzing(false);
     setHasSubmitted(false);
     setFeedback(null);
+    setIsMockFeedback(false);
+    analyzedResumeIdRef.current = null;
   }
 
   function handleTakeInterview() {
@@ -341,6 +372,8 @@ export default function ResumeAnalyzer() {
       return;
     }
 
+    const currentRequestId = ++analysisRequestIdRef.current;
+    isIntentionalResetRef.current = false;
     isSubmittingRef.current = true;
     setHasSubmitted(false);
     setFeedback(null);
@@ -350,7 +383,11 @@ export default function ResumeAnalyzer() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
     const timeoutId = setTimeout(() => {
-      controller.abort(new Error("Request timed out"));
+      try {
+        controller.abort(new Error("Request timed out"));
+      } catch {
+        // ignore
+      }
     }, 75000);
 
     try {
@@ -364,6 +401,14 @@ export default function ResumeAnalyzer() {
         setSkills(extractSkills(extractedText));
         setResumeFile(resumeId, selectedFile);
         setExtractedResumeText(resumeId, extractedText);
+      }
+
+      if (
+        analysisRequestIdRef.current !== currentRequestId ||
+        isIntentionalResetRef.current
+      ) {
+        clearTimeout(timeoutId);
+        return;
       }
 
       if (resumeId) {
@@ -392,6 +437,47 @@ export default function ResumeAnalyzer() {
         companyName,
         jobDescription,
       };
+
+      // 1. Check if an identical analysis already exists in History
+      const existingHistoryItem = findMatchingResumeAnalysisInHistory(cacheInputs);
+      if (existingHistoryItem?.feedback) {
+        clearTimeout(timeoutId);
+        saveResumeAnalysisToHistory({
+          id: existingHistoryItem.id,
+          fileName:
+            selectedName ||
+            selectedFile?.name ||
+            requestedFileName ||
+            existingHistoryItem.fileName ||
+            "Resume.pdf",
+          resumeId,
+          jobTitle: jobTitle.trim(),
+          companyName: companyName.trim(),
+          jobDescription: jobDescription.trim(),
+          feedback: existingHistoryItem.feedback,
+          isMock: Boolean(existingHistoryItem.isMock),
+          model: existingHistoryItem.model || "",
+          analyzedAt: existingHistoryItem.analyzedAt, // PRESERVES original analyzedAt
+          lastUsedAt: new Date().toISOString(), // UPDATES lastUsedAt
+          fingerprint: existingHistoryItem.fingerprint,
+          resumeText: extractedText,
+        });
+
+        if (
+          analysisRequestIdRef.current !== currentRequestId ||
+          isIntentionalResetRef.current
+        ) {
+          return;
+        }
+
+        setFeedback(existingHistoryItem.feedback);
+        setIsMockFeedback(Boolean(existingHistoryItem.isMock));
+        setHasSubmitted(true);
+        analyzedResumeIdRef.current = resumeId;
+        return;
+      }
+
+      // 2. Check in-memory cache
       const cachedResult = getCachedResumeAnalysis(cacheInputs);
       if (cachedResult?.feedback) {
         clearTimeout(timeoutId);
@@ -405,11 +491,20 @@ export default function ResumeAnalyzer() {
           feedback: cachedResult.feedback,
           isMock: Boolean(cachedResult.mock),
           model: cachedResult.model || "",
-          analyzedAt: new Date().toISOString(),
+          resumeText: extractedText,
         });
+
+        if (
+          analysisRequestIdRef.current !== currentRequestId ||
+          isIntentionalResetRef.current
+        ) {
+          return;
+        }
+
         setFeedback(cachedResult.feedback);
         setIsMockFeedback(Boolean(cachedResult.mock));
         setHasSubmitted(true);
+        analyzedResumeIdRef.current = resumeId;
         return;
       }
 
@@ -426,7 +521,22 @@ export default function ResumeAnalyzer() {
       });
 
       clearTimeout(timeoutId);
+
+      if (
+        analysisRequestIdRef.current !== currentRequestId ||
+        isIntentionalResetRef.current
+      ) {
+        return;
+      }
+
       const result = await response.json().catch(() => null);
+
+      if (
+        analysisRequestIdRef.current !== currentRequestId ||
+        isIntentionalResetRef.current
+      ) {
+        return;
+      }
 
       if (!response.ok || !result?.feedback) {
         throw new Error(
@@ -449,20 +559,33 @@ export default function ResumeAnalyzer() {
         feedback: result.feedback,
         isMock: Boolean(result.mock),
         model: result.model || "",
-        analyzedAt: new Date().toISOString(),
+        resumeText: extractedText,
       });
       setFeedback(result.feedback);
       setIsMockFeedback(Boolean(result.mock));
       setHasSubmitted(true);
+      analyzedResumeIdRef.current = resumeId;
     } catch (analysisError) {
       clearTimeout(timeoutId);
+
       if (
-        analysisError?.name === "AbortError" ||
-        analysisError?.message === "Request timed out"
+        analysisRequestIdRef.current !== currentRequestId ||
+        isIntentionalResetRef.current
       ) {
+        return;
+      }
+
+      const isTimeout =
+        controller.signal.reason?.message === "Request timed out" ||
+        analysisError?.message === "Request timed out";
+
+      if (isTimeout) {
         setError(
           "Resume analysis request timed out. Please check your network connection and try again.",
         );
+      } else if (analysisError?.name === "AbortError") {
+        // Non-timeout cancellation (e.g. user reset or navigation) — do not show error
+        return;
       } else {
         setError(
           analysisError instanceof Error
@@ -471,9 +594,11 @@ export default function ResumeAnalyzer() {
         );
       }
     } finally {
-      abortControllerRef.current = null;
-      isSubmittingRef.current = false;
-      setIsAnalyzing(false);
+      if (analysisRequestIdRef.current === currentRequestId) {
+        abortControllerRef.current = null;
+        isSubmittingRef.current = false;
+        setIsAnalyzing(false);
+      }
     }
   }
 
@@ -682,7 +807,7 @@ export default function ResumeAnalyzer() {
           >
             Take Interview
           </button>
-          {selectedText ? (
+          {selectedText || selectedFile || feedback || isAnalyzing ? (
             <button
               type="button"
               onClick={resetAnalyzer}
